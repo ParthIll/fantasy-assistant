@@ -1,10 +1,11 @@
 # Fantasy Assistant
 
-Text your fantasy football league. Ask about standings, matchups, rosters and the waiver wire,
-get trade ideas that help both teams, and line up pickups and trades that you confirm with a code.
-Works by SMS (Twilio) and in a small web chat app. Sleeper first; ESPN and Yahoo later.
+Message your fantasy football league. Ask about standings, matchups, rosters and the waiver wire,
+get trade ideas that help both teams, and line up pickups and trades that you confirm with a tap.
+The main way in is the built-in messaging app (open your app's address on your phone and use
+"Add to Home Screen"). SMS through Twilio is optional. Sleeper first; ESPN and Yahoo later.
 
-## What you can text
+## What you can say
 
 | Text | What happens |
 |---|---|
@@ -16,10 +17,10 @@ Works by SMS (Twilio) and in a small web chat app. Sleeper first; ESPN and Yahoo
 | `pick up Jaylen Warren drop Zay Jones` | Staged move, needs `YES <code>` |
 | `offer Tee Higgins for Mark Andrews` | Staged trade, owner found automatically, needs `YES <code>` |
 | `no` | Cancels the staged move |
-| anything else | Answered by the optional AI chat, or a help hint without it |
+| everyday wording, like "any good receivers out there?" or "who should I start, Goff or Dak?" | Understood by keywords without AI; answered by Gemini when a key is set |
 
-**Moves are never made without you.** Every pickup or trade gets a 4-letter code and expires in
-10 minutes. Sleeper's public API is read-only, so after you confirm, the reply gives you a link
+**Moves are never made without you.** Every pickup or trade shows a Confirm / Cancel card (a
+4-letter code by SMS) and expires in 10 minutes. Sleeper's public API is read-only, so after you confirm, the reply gives you a link
 to finish the move in the Sleeper app with a tap or two.
 
 ## AI chat is optional

@@ -11,7 +11,7 @@ import type { LeagueState } from "../ai/tools.js";
 import { resolvePlayers, resolveTeam } from "../ai/tools.js";
 import { evaluateTrade, findPlayerByName, findTeam, findTrades } from "../trade/finder.js";
 import type { Player, Trade } from "../trade/types.js";
-import { parse, type Intent } from "./parser.js";
+import { nameGuess, parse, parseLoose, type Intent } from "./parser.js";
 
 export const CONFIRM_TTL_MS = 10 * 60 * 1000;
 
@@ -61,6 +61,12 @@ export class Engine {
     this.now = deps.now ?? Date.now;
   }
 
+  /** League and team names for the app header. */
+  async whoami(): Promise<{ league: string; team: string | null }> {
+    const s = await this.deps.league();
+    return { league: s.ctx.settings.name, team: s.myTeam?.name ?? null };
+  }
+
   get aiEnabled() {
     return !!this.deps.ai;
   }
@@ -94,13 +100,19 @@ export class Engine {
         return "Reloaded your league.";
       case "standings":
         return formatStandings(await (await this.deps.league()).provider.getStandings());
-      case "league":
-        return formatLeague(await (await this.deps.league()).provider.getLeague());
+      case "league": {
+        const s = await this.deps.league();
+        const dl = s.ctx.settings.tradeDeadlineWeek;
+        return formatLeague(await s.provider.getLeague()) + (dl && dl !== 99 ? `\nTrade deadline: week ${dl}` : "\nNo trade deadline");
+      }
       case "trending":
         return "Trending pickups:\n" + formatAvailable(await (await this.deps.league()).provider.getTrendingAvailable(8));
       case "available": {
         const s = await this.deps.league();
-        const ps = await s.provider.getAvailablePlayers({ position: i.position ?? undefined, limit: 10 });
+        const raw = await s.provider.getAvailablePlayers({ position: i.position ?? undefined, limit: 15 });
+        // Players ruled out this week go last.
+        const out = (p: { injuryStatus: string | null }) => /^(out|doubtful)$/i.test(p.injuryStatus ?? "");
+        const ps = [...raw.filter((p) => !out(p)), ...raw.filter(out)].slice(0, 10);
         return `Best available${i.position ? ` ${i.position}` : ""}:\n${formatAvailable(ps)}`;
       }
       case "player":
@@ -137,8 +149,68 @@ export class Engine {
           await this.deps.league(); // make sure tools have fresh data
           return (await this.deps.ai.ask(i.text)) || "I don't have an answer for that.";
         }
-        return 'Sorry, I didn\'t get that. Text "help" for what I can do.';
+        return this.answerLoosely(i.text);
     }
+  }
+
+  // ---------- everyday wording without AI ----------
+
+  private async answerLoosely(text: string): Promise<string> {
+    const loose = parseLoose(text);
+    if (loose?.kind === "start_sit") return this.startSit(loose.names);
+    if (loose?.kind === "injuries") return this.injuries();
+    if (loose) return this.dispatch(loose as Intent);
+
+    // Maybe they just named a team or a player: "Mike?", "how's Bijan doing".
+    const guess = nameGuess(text);
+    if (guess.length >= 3) {
+      const s = await this.deps.league();
+      const team = await s.provider.findTeam(guess);
+      const exactTeam = team && [team.name, team.ownerName].some((n) => n.toLowerCase() === guess);
+      if (team && exactTeam) return formatTeam(team);
+      const players = await s.provider.findPlayers(guess, 3);
+      if (players.length) return formatPlayerSearch(players);
+      if (team) return formatTeam(team);
+    }
+    return [
+      "I'm not sure what you mean. I understand things like:",
+      "\"standings\", \"my matchup\", \"waivers RB\", \"trades for WR\",",
+      "\"should I trade X for Y\", \"pick up X drop Y\", or a player's name.",
+      "Add a free Gemini key to chat about anything.",
+    ].join("\n");
+  }
+
+  private async startSit(names: string[] = []): Promise<string> {
+    const s = await this.deps.league();
+    if (!s.myTeam) return "I couldn't find your team.";
+    if (names.length === 2) {
+      const found = names.map((n) => findPlayerByName(s.ctx, n)[0]?.player);
+      if (found[0] && found[1] && found[0].id !== found[1].id) {
+        const [a, b] = [...found].sort((x, y) => y!.value - x!.value) as Player[];
+        const tag = (p: Player) => (p.injury ? `, ${p.injury}` : "");
+        return [
+          `${a.name} (${a.position}${tag(a)}) is valued higher than ${b.name} (${b.position}${tag(b)}): ${a.value} vs ${b.value}.`,
+          "That's rest-of-season trade value, not this week's projection, so check matchups and injury news too.",
+        ].join("\n");
+      }
+    }
+    const flag = (p: { injuryStatus: string | null }) => (p.injuryStatus ? ` (${p.injuryStatus})` : "");
+    const hurt = s.myTeam.starters.filter((p) => p.injuryStatus);
+    return [
+      "I don't have weekly projections, so I can't call start/sit for sure. Here's your lineup:",
+      ...s.myTeam.starters.map((p) => `  ${p.position} ${p.name}${flag(p)}`),
+      hurt.length ? `Watch: ${hurt.map((p) => p.name).join(", ")} ${hurt.length > 1 ? "have" : "has"} an injury tag.` : "No injury tags among your starters.",
+      "Bench: " + (s.myTeam.bench.map((p) => `${p.name}${flag(p)}`).join(", ") || "none"),
+    ].join("\n");
+  }
+
+  private async injuries(): Promise<string> {
+    const s = await this.deps.league();
+    if (!s.myTeam) return "I couldn't find your team.";
+    const all = [...s.myTeam.starters, ...s.myTeam.bench, ...s.myTeam.reserve];
+    const hurt = all.filter((p) => p.injuryStatus);
+    if (!hurt.length) return "Nobody on your roster has an injury tag right now.";
+    return "Injury tags on your roster:\n" + hurt.map((p) => `  ${p.name} (${p.position}): ${p.injuryStatus}`).join("\n");
   }
 
   // ---------- trades ----------
@@ -181,8 +253,8 @@ export class Engine {
     const t = evaluateTrade(res.ctx, res.myRosterId, res.partnerId, res.give, res.get);
     const summary = `Offer ${names(res.give)} to ${t.partnerName} for ${names(res.get)}`;
     const handoff =
-      `Sleeper doesn't let apps send trades, so finish it in the app: ${leagueLink(res.ctx.settings.leagueId)} ` +
-      `(open ${t.partnerName}'s team, tap Trade, pick ${names(res.give)} for ${names(res.get)}).`;
+      `Sleeper doesn't let apps send trades, so finish it in Sleeper: open ${t.partnerName}'s team, tap Trade, ` +
+      `and pick ${names(res.give)} for ${names(res.get)}. ${leagueLink(res.ctx.settings.leagueId)}`;
     return this.stage("trade", summary, handoff, `You ${signed(t.myGain)}, them ${signed(t.theirGain)}.`);
   }
 
@@ -236,8 +308,8 @@ export class Engine {
     const summary = `Add ${adds.map((p) => p.name).join(", ")}${drops.length ? `, drop ${drops.map((p) => p.name).join(", ")}` : ""}`;
     const league = await s.provider.getLeague();
     const handoff =
-      `Sleeper doesn't let apps make claims, so finish it in the app: ${leagueLink(league.id)} ` +
-      `(Players tab, search ${adds[0].name}, tap +${drops.length ? `, then drop ${drops[0].name}` : ""}).`;
+      `Sleeper doesn't let apps make claims, so finish it in Sleeper: Players tab, search ${adds[0].name}, ` +
+      `tap +${drops.length ? `, then drop ${drops[0].name}` : ""}. ${leagueLink(league.id)}`;
     return this.stage("add_drop", summary, handoff);
   }
 

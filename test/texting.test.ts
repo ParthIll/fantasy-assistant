@@ -38,6 +38,7 @@ function engine(opts: { ai?: any; now?: () => number } = {}) {
   const all = ctx.teams.flatMap((t) => t.players.map((p) => ({ p, t })));
   const provider: any = {
     getLeague: async () => ({ id: ctx.settings.leagueId }),
+    findTeam: async () => null,
     findPlayers: async (q: string) => {
       if (q.toLowerCase() === "free guy") return [{ id: "fa1", name: "Free Guy", position: "WR", team: "NYJ", injuryStatus: null, age: 24, ownedBy: null }];
       const hit = all.find(({ p }) => p.name.toLowerCase().includes(q.toLowerCase()));
@@ -102,10 +103,33 @@ describe("engine", () => {
   });
 
   it("sends free-form questions to the AI only when one is set", async () => {
-    expect(await engine().e.handle("who wins the title?")).toContain('Text "help"');
+    expect(await engine().e.handle("who wins the title?")).toContain("not sure what you mean");
     const asked: string[] = [];
     const ai = { ask: async (t: string) => (asked.push(t), "AI says hi"), reset() {} };
     expect(await engine({ ai }).e.handle("who wins the title?")).toBe("AI says hi");
     expect(asked).toEqual(["who wins the title?"]);
+  });
+});
+
+describe("everyday wording without AI", () => {
+  it("guesses intent from keywords", async () => {
+    const { parseLoose } = await import("../src/texting/parser.js");
+    expect(parseLoose("any good running backs out there?")).toMatchObject({ kind: "available", position: "RB" });
+    expect(parseLoose("who is in first place")).toMatchObject({ kind: "standings" });
+    expect(parseLoose("am I winning this week")).toMatchObject({ kind: "matchups", mine: true });
+    expect(parseLoose("anyone hurt on my team")).toMatchObject({ kind: "injuries" });
+    expect(parseLoose("who should I start, Goff or Dak?")).toMatchObject({ kind: "start_sit", names: ["Goff", "Dak"] });
+    expect(parseLoose("tell me a joke")).toBeNull();
+  });
+  it("routes the trade deadline and partner phrasing correctly", () => {
+    expect(parse("what's the trade deadline")).toMatchObject({ kind: "league" });
+    expect(parse("who can I trade with for a receiver")).toMatchObject({ kind: "trade_ideas", partner: null, position: "WR" });
+  });
+  it("answers loosely-worded questions with league data", async () => {
+    const { e, ctx } = engine();
+    const a = ctx.teams[0].players[0].name.split(" ").at(-1)!;
+    const b = ctx.teams[0].players[1].name.split(" ").at(-1)!;
+    expect(await e.handle(`who should I start, ${a} or ${b}?`)).toContain("valued higher");
+    expect(await e.handle("tell me a joke")).toContain("not sure what you mean");
   });
 });

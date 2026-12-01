@@ -11,7 +11,7 @@ import { loadConfig, normPhone, type AppConfig } from "../config.js";
 import { Engine } from "../texting/engine.js";
 import { MyLeague } from "../texting/league.js";
 import { clipForSms, sendSms, twiml, validTwilioSignature } from "./twilio.js";
-import { WEB_APP_HTML } from "./webapp.js";
+import { ICON_SVG, MANIFEST, WEB_APP_HTML } from "./webapp.js";
 
 // Twilio waits 15 seconds for a webhook reply. Slower answers (AI) are sent separately.
 const SMS_INLINE_BUDGET_MS = 11_000;
@@ -37,6 +37,9 @@ const sameSecret = (a: string, b: string) => {
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 };
+
+const pendingJson = (e: Engine) =>
+  e.pending ? { code: e.pending.code, kind: e.pending.kind, summary: e.pending.summary, expiresAt: e.pending.expires } : null;
 
 export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => void = console.log) {
   async function handleSms(req: IncomingMessage, res: ServerResponse) {
@@ -90,12 +93,18 @@ export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => vo
       return send(res, 400, "application/json", JSON.stringify({ error: "Bad request." }));
     }
     const reply = await engine.handle(text);
-    send(res, 200, "application/json", JSON.stringify({ reply, pending: engine.pending?.summary ?? null }));
+    send(res, 200, "application/json", JSON.stringify({ reply, pending: pendingJson(engine) }));
   }
 
-  function handleStatus(req: IncomingMessage, res: ServerResponse) {
+  async function handleStatus(req: IncomingMessage, res: ServerResponse) {
     if (!authed(req)) return send(res, 401, "application/json", JSON.stringify({ error: "Wrong password." }));
-    send(res, 200, "application/json", JSON.stringify({ ai: engine.aiEnabled, pending: engine.pending?.summary ?? null, confirmed: engine.confirmed.slice(-20) }));
+    const who = await engine.whoami().catch(() => null);
+    send(
+      res,
+      200,
+      "application/json",
+      JSON.stringify({ ai: engine.aiEnabled, league: who?.league ?? null, team: who?.team ?? null, pending: pendingJson(engine), confirmed: engine.confirmed.slice(-20) }),
+    );
   }
 
   return createServer(async (req, res) => {
@@ -103,7 +112,9 @@ export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => vo
     try {
       if (req.method === "POST" && path === "/sms") return await handleSms(req, res);
       if (req.method === "POST" && path === "/api/chat") return await handleChat(req, res);
-      if (req.method === "GET" && path === "/api/status") return handleStatus(req, res);
+      if (req.method === "GET" && path === "/api/status") return await handleStatus(req, res);
+      if (req.method === "GET" && path === "/manifest.webmanifest") return send(res, 200, "application/manifest+json", MANIFEST);
+      if (req.method === "GET" && path === "/icon.svg") return send(res, 200, "image/svg+xml", ICON_SVG);
       if (req.method === "GET" && path === "/health") return send(res, 200, "text/plain", "ok");
       if (req.method === "GET" && path === "/") return send(res, 200, "text/html; charset=utf-8", WEB_APP_HTML);
       send(res, 404, "text/plain", "not found");

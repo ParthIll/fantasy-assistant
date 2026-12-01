@@ -68,9 +68,12 @@ export function parse(raw: string): Intent {
   m = t.match(/^(?:pick ?up|add|claim|grab|get)\s+(.+?)(?:\s*,?\s+(?:and\s+)?(?:drop|for|cut|release)\s+(.+))?[.!]?$/i);
   if (m && !/^get\s+(trade|me)/i.test(t)) return { kind: "add_drop", add: splitNames(m[1]), drop: splitNames(m[2]) };
 
+  if (/\bdeadline\b/.test(low)) return { kind: "league" };
+
   // Trade ideas: "trades", "trade ideas with Mike", "find me a WR trade", "who can I trade for a WR"
   if (/\btrades?\b/.test(low) || /\btrade (ideas|targets|partners)\b/.test(low)) {
-    const partner = t.match(/\b(?:with|from)\s+(.+?)$/i)?.[1]?.trim() ?? null;
+    let partner: string | null = t.match(/\b(?:with|from)\s+(.+?)(?:\s+for\b.*)?[?.!]*$/i)?.[1]?.trim() ?? null;
+    if (partner && /^(for\b.*|a|an|someone|anyone|somebody|anybody|who|me)$/i.test(partner)) partner = null;
     const target = t.match(/\btrade for\s+(?!an?\s)(.+?)(?:\s+(?:with|from)\s+.+)?$/i)?.[1]?.trim() ?? null;
     const position = findPosition(partner ? low.replace(partner.toLowerCase(), "") : low);
     return { kind: "trade_ideas", partner, position, target: target && !findPosition(target) ? target : null };
@@ -95,4 +98,49 @@ export function parse(raw: string): Intent {
   if (m) return { kind: "player", name: m[1].trim() };
 
   return { kind: "unknown", text: t };
+}
+
+/**
+ * Looser, keyword-based reading for everyday wording ("how's my team doing?",
+ * "any good receivers out there?"). Used only when there's no AI to ask, so a
+ * guess here is better than "I didn't get that".
+ */
+export function parseLoose(raw: string): Intent | { kind: "start_sit"; names: string[] } | { kind: "injuries" } | null {
+  const low = raw.toLowerCase();
+  const has = (re: RegExp) => re.test(low);
+  const position = findPosition(low);
+  if (has(/\b(start|sit|bench|lineup|play)\b.*\b(or|vs|over)\b|\bwho should i (start|sit|play)\b|\bstart\s*\/\s*sit\b/)) {
+    const m = raw.match(/([A-Za-z.' -]+?)\s+(?:or|vs\.?|over)\s+([A-Za-z.' -]+?)[?.!]*$/i);
+    const clean = (x: string) => x.replace(/^.*\b(start|sit|play|bench)\b,?\s*/i, "").trim();
+    return { kind: "start_sit", names: m ? [clean(m[1]), clean(m[2])].filter(Boolean) : [] };
+  }
+  if (has(/\b(injur|hurt|questionable|doubtful|out this week|ir\b)/)) return { kind: "injuries" };
+  if (has(/\b(waiver|free agent|pick ?up|pickups|available|sleeper pick|grab|stream)/) || (position && has(/\b(any|good|best|need|find|who)\b/) && !has(/\btrade/)))
+    return { kind: "available", position };
+  if (has(/\btrad(e|es|ing)\b|\bdeal\b|\bswap\b/)) {
+    let partner: string | null = raw.match(/\b(?:with|from)\s+([^?.!,]+?)(?:\s+for\b.*)?$/i)?.[1]?.trim() ?? null;
+    if (partner && /^(for\b.*|a|an|someone|anyone|somebody|anybody|who|me)$/i.test(partner)) partner = null;
+    return { kind: "trade_ideas", partner, position: position && ["QB", "RB", "WR", "TE"].includes(position) ? position : null, target: null };
+  }
+  if (has(/\b(standing|rank|first place|1st place|leader|leading|best team|worst team|last place|playoff)/)) return { kind: "standings" };
+  if (has(/\b(matchup|opponent|winning|losing|score|playing against|this week|how am i doing|how'?s my week)/)) return { kind: "matchups", week: null, mine: true };
+  if (has(/\b(my team|my roster|my players|my guys|how'?s my team|who do i have)\b/)) return { kind: "roster", team: "me" };
+  if (has(/\b(trending|hot|popular|everyone(?:'s| is) adding)\b/)) return { kind: "trending" };
+  if (has(/\b(settings|scoring|ppr|faab|budget|rules|deadline)\b/)) return { kind: "league" };
+  return null;
+}
+
+const FILLER = new Set(
+  "a an the is are was be do does did how what whats what's who whos who's should i me my of on in at to for about tell show give any info news update status doing playing good bad think thoughts week this today his her their he she it".split(" "),
+);
+
+/** Words left after dropping filler, to try as a player or team name. */
+export function nameGuess(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9' .-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w && !FILLER.has(w))
+    .join(" ")
+    .trim();
 }
