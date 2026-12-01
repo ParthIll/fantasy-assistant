@@ -65,6 +65,23 @@ export class Engine {
   }
 
   /** League and team names for the app header. */
+  /** Which projection/matchup data sources loaded (for the public /health/data check; no league details). */
+  async dataStatus(): Promise<Record<string, unknown>> {
+    const s = await this.deps.league().catch(() => null);
+    if (!s) return { league: false };
+    const ins = s.insights;
+    if (!ins) return { league: true, insights: false };
+    return {
+      league: true,
+      insights: true,
+      sources: ins.sources,
+      warnings: ins.warnings,
+      week: ins.currentWeek,
+      weeks: ins.remainingWeeks,
+      playoffWeeks: ins.playoffWeeks,
+    };
+  }
+
   async whoami(): Promise<{ league: string; team: string | null }> {
     const s = await this.deps.league();
     return { league: s.ctx.settings.name, team: s.myTeam?.name ?? null };

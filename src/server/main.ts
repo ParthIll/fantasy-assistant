@@ -116,6 +116,8 @@ export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => vo
       if (req.method === "GET" && path === "/manifest.webmanifest") return send(res, 200, "application/manifest+json", MANIFEST);
       if (req.method === "GET" && path === "/icon.svg") return send(res, 200, "image/svg+xml", ICON_SVG);
       if (req.method === "GET" && path === "/health") return send(res, 200, "text/plain", "ok");
+      if (req.method === "GET" && path === "/health/data")
+        return send(res, 200, "application/json", JSON.stringify(await engine.dataStatus()));
       if (req.method === "GET" && path === "/") return send(res, 200, "text/html; charset=utf-8", WEB_APP_HTML);
       send(res, 404, "text/plain", "not found");
     } catch (e) {
