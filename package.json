@@ -1,0 +1,26 @@
+{
+  "name": "fantasy-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fantasy football assistant you can text: league lookups, trade finder, and waiver/trade moves confirmed by code.",
+  "scripts": {
+    "start": "tsx src/server/main.ts",
+    "dev": "node --env-file-if-exists=.env --import tsx --watch-path=src src/server/main.ts",
+    "cli": "node --env-file-if-exists=.env --import tsx src/cli.ts",
+    "trades": "tsx src/trade/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
