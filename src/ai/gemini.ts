@@ -51,6 +51,10 @@ export class GeminiChat {
     this.history = [];
   }
 
+  remember(user: string, reply: string) {
+    this.keep([{ role: "user", parts: [{ text: user }] }, { role: "model", parts: [{ text: reply }] }]);
+  }
+
   async ask(text: string): Promise<string> {
     const turn: Content[] = [{ role: "user", parts: [{ text }] }];
     const maxSteps = this.opts.maxSteps ?? 6;
@@ -65,7 +69,7 @@ export class GeminiChat {
       turn.push({ role: "model", parts: content.parts });
       const calls = content.parts.filter((p) => p.functionCall);
       if (!calls.length) {
-        this.remember(turn);
+        this.keep(turn);
         return content.parts
           .filter((p) => typeof p.text === "string" && !p.thought)
           .map((p) => p.text)
@@ -87,11 +91,11 @@ export class GeminiChat {
       }
       turn.push({ role: "user", parts: responses });
     }
-    this.remember(turn);
+    this.keep(turn);
     return "Sorry, that took too many steps. Try asking a narrower question.";
   }
 
-  private remember(turn: Content[]) {
+  private keep(turn: Content[]) {
     this.history.push(...turn);
     const max = this.opts.maxHistory ?? 40;
     if (this.history.length > max) {

@@ -127,7 +127,7 @@ function render(m){
   el.innerHTML=html;
   for(const u of links){const a=document.createElement('a');a.className='linkbtn';a.href=u;a.target='_blank';a.rel='noopener';a.textContent=u.includes('sleeper.com')?'Open in Sleeper ↗':'Open link ↗';el.appendChild(document.createElement('br'));el.appendChild(a)}
   msgs.appendChild(el);
-  const tm=document.createElement('div');tm.className='time '+(m.who==='me'?'r':'l');tm.textContent=fmtTime(m.t);msgs.appendChild(tm);
+  const tm=document.createElement('div');tm.className='time '+(m.who==='me'?'r':'l');tm.textContent=(m.tag?m.tag+' · ':'')+fmtTime(m.t);msgs.appendChild(tm);
 }
 function renderCard(m){
   const c=document.createElement('div');c.className='card'+(m.done||Date.now()>m.p.expiresAt?' done':'');
@@ -169,7 +169,9 @@ async function say(text){
     // A new move replaces an older open card.
     for(const m of history)if(m.who==='card'&&!m.done&&(!r.pending||m.p.code!==r.pending.code))m.done=/^yes/i.test(text)?'Confirmed':/^no$/i.test(text)?'Cancelled':'Replaced';
     if(r.pending)reply=reply.replace(/\\n?Reply YES [A-Z]{4}[^\\n]*$/,'').trim(); // the card has the buttons
-    push({who:'bot',text:reply,t:Date.now()});
+    const tag=r.ai&&r.source==='fallback'?'AI unavailable · basic answer':r.ai&&r.source==='rules'?'Quick answer':'';
+    if(r.source==='fallback')reply=reply.replace(/^\\(AI is unavailable[^\\n]*\\)\\n/,'');
+    push({who:'bot',text:reply,tag,t:Date.now()});
     // Show a card once per staged move (the AI may also stage one from a normal question).
     const shown=history.some(m=>m.who==='card'&&m.p.code===(r.pending&&r.pending.code));
     if(r.pending&&!shown)push({who:'card',p:r.pending,t:Date.now()});

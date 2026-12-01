@@ -93,7 +93,7 @@ export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => vo
       return send(res, 400, "application/json", JSON.stringify({ error: "Bad request." }));
     }
     const reply = await engine.handle(text);
-    send(res, 200, "application/json", JSON.stringify({ reply, pending: pendingJson(engine) }));
+    send(res, 200, "application/json", JSON.stringify({ reply, source: engine.aiEnabled ? engine.lastSource : "rules", ai: engine.aiEnabled, pending: pendingJson(engine) }));
   }
 
   async function handleStatus(req: IncomingMessage, res: ServerResponse) {

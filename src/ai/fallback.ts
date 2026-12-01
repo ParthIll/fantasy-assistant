@@ -6,6 +6,7 @@ export interface ChatBackend {
   name: string;
   ask(text: string): Promise<string>;
   reset(): void;
+  remember?(user: string, reply: string): void;
 }
 
 export class FallbackChat implements ChatBackend {
@@ -22,6 +23,10 @@ export class FallbackChat implements ChatBackend {
 
   reset() {
     for (const b of this.backends) b.reset();
+  }
+
+  remember(user: string, reply: string) {
+    for (const b of this.backends) b.remember?.(user, reply);
   }
 
   async ask(text: string): Promise<string> {

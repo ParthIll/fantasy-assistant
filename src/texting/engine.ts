@@ -33,7 +33,16 @@ export interface ConfirmedMove {
 export interface AiChat {
   ask(text: string): Promise<string>;
   reset(): void;
+  /** Adds an exchange the rules answered, so follow-up questions have context. */
+  remember?(user: string, reply: string): void;
 }
+
+/** Where the last reply came from: the AI, the built-in rules, or rules because the AI failed. */
+export type ReplySource = "ai" | "rules" | "fallback";
+
+/** Exact taps and commands the rules answer instantly even when the AI is on. */
+const QUICK = new Set(["standings", "matchup", "my matchup", "my team", "roster", "waivers", "trending", "trades", "trade ideas", "league", "help"]);
+const ALWAYS_RULES = new Set(["help", "cancel", "confirm", "reset", "refresh", "trade_offer", "add_drop"]);
 
 export interface EngineDeps {
   league: () => Promise<LeagueState>;
@@ -106,10 +115,19 @@ export class Engine {
     return !!this.deps.ai;
   }
 
+  /** Where the last reply came from. */
+  lastSource: ReplySource = "rules";
+
   async handle(text: string): Promise<string> {
-    const intent = parse(text);
+    let intent = parse(text);
+    // With AI on, anything typed in plain words goes to the AI so it can use context and explain.
+    const quick = QUICK.has(text.trim().toLowerCase().replace(/[?.!]+$/, ""));
+    if (this.deps.ai && !quick && !ALWAYS_RULES.has(intent.kind)) intent = { kind: "unknown", text };
+    this.lastSource = "rules";
     try {
-      return await this.dispatch(intent);
+      const reply = await this.dispatch(intent);
+      if ((this.lastSource as ReplySource) !== "ai" && this.deps.ai && intent.kind !== "reset") this.deps.ai.remember?.(text, reply);
+      return reply;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return `Something went wrong: ${msg}`;
@@ -194,7 +212,9 @@ export class Engine {
               timer.unref?.();
             });
             try {
-              return (await Promise.race([this.deps.ai.ask(i.text), tooSlow])) || "I don't have an answer for that.";
+              const reply = (await Promise.race([this.deps.ai.ask(i.text), tooSlow])) || "I don't have an answer for that.";
+              this.lastSource = "ai";
+              return reply;
             } finally {
               clearTimeout(timer);
             }
@@ -202,7 +222,10 @@ export class Engine {
             // AI down or out of free quota: fall back to the built-in rules.
             const why = e instanceof AiError ? e.message : "the AI didn't respond";
             console.error("AI chat failed:", e instanceof AiError ? `${e.status} ${e.detail.slice(0, 200)}` : e);
-            return `(AI is unavailable: ${why}. Here's my best answer without it.)\n` + (await this.answerLoosely(i.text));
+            this.lastSource = "fallback";
+            const strict = parse(i.text);
+            const basic = strict.kind === "unknown" ? await this.answerLoosely(i.text) : await this.dispatch(strict);
+            return `(AI is unavailable: ${why}. Here's my best answer without it.)\n` + basic;
           }
         }
         return this.answerLoosely(i.text);

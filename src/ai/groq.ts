@@ -49,6 +49,10 @@ export class GroqChat {
     this.history = [];
   }
 
+  remember(user: string, reply: string) {
+    this.keep([{ role: "user", content: user }, { role: "assistant", content: reply }]);
+  }
+
   async ask(text: string): Promise<string> {
     const turn: Msg[] = [{ role: "user", content: text }];
     const maxSteps = this.opts.maxSteps ?? 8;
@@ -59,7 +63,7 @@ export class GroqChat {
       const calls: ToolCall[] = msg.tool_calls ?? [];
       turn.push({ role: "assistant", content: msg.content ?? null, ...(calls.length ? { tool_calls: calls } : {}) });
       if (!calls.length) {
-        this.remember(turn);
+        this.keep(turn);
         return stripThinking(msg.content ?? "");
       }
       for (const c of calls) {
@@ -74,11 +78,11 @@ export class GroqChat {
         turn.push({ role: "tool", tool_call_id: c.id, name: c.function.name, content: result });
       }
     }
-    this.remember(turn);
+    this.keep(turn);
     return "That took too many steps. Try asking a narrower question.";
   }
 
-  private remember(turn: Msg[]) {
+  private keep(turn: Msg[]) {
     this.history.push(...turn);
     const max = this.opts.maxHistory ?? 40;
     if (this.history.length > max) {

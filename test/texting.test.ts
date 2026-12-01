@@ -134,6 +134,46 @@ describe("everyday wording without AI", () => {
   });
 });
 
+describe("AI routing", () => {
+  const fakeAi = () => {
+    const asked: string[] = [];
+    const remembered: string[][] = [];
+    const ai = {
+      ask: async (t: string) => (asked.push(t), "AI answer"),
+      reset() {},
+      remember: (u: string, r: string) => remembered.push([u, r]),
+    };
+    return { ai, asked, remembered };
+  };
+  it("sends plain-language questions to the AI, even ones the rules could parse", async () => {
+    const { ai, asked } = fakeAi();
+    const { e, me } = engine({ ai });
+    const [a, b] = me.players.slice(0, 2).map((p) => p.name);
+    for (const q of ["find me trades", `is ${a} for ${b} good?`, "is that good or bad for me", "no like that trade"]) {
+      expect(await e.handle(q)).toBe("AI answer");
+      expect(e.lastSource).toBe("ai");
+    }
+    expect(asked).toHaveLength(4);
+  });
+  it("answers button taps with rules and shares them with the AI for follow-ups", async () => {
+    const { ai, asked, remembered } = fakeAi();
+    const { e } = engine({ ai });
+    const r = await e.handle("help");
+    expect(r).not.toBe("AI answer");
+    expect(e.lastSource).toBe("rules");
+    expect(asked).toHaveLength(0);
+    expect(remembered).toEqual([["help", r]]);
+  });
+  it("uses the strict rules when the AI fails on a command-like question", async () => {
+    const { AiError } = await import("../src/ai/errors.js");
+    const ai = { ask: async () => { throw new AiError("busy", 503); }, reset() {} };
+    const { e } = engine({ ai });
+    const r = await e.handle("show me my team");
+    expect(e.lastSource).toBe("fallback");
+    expect(r).toContain("AI is unavailable");
+  });
+});
+
 describe("AI fallbacks", () => {
   it("answers with rules and a friendly note when the AI fails", async () => {
     const { GeminiError } = await import("../src/ai/gemini.js");
