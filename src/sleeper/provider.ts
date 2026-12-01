@@ -10,6 +10,7 @@ import type {
   PlayerSearchResult,
   Standing,
   Team,
+  Transaction,
 } from "../platform/types.js";
 import * as api from "./client.js";
 import type { Fetcher } from "./client.js";
@@ -277,6 +278,25 @@ export class SleeperProvider implements LeagueProvider {
   }
 
   /** Unrostered players that are trending up across Sleeper right now. */
+  /** Processed transactions (complete or failed) for these weeks, newest first. */
+  async getTransactions(weeks: number[]): Promise<Transaction[]> {
+    const [players, names, lists] = await Promise.all([
+      this.players(),
+      this.teamNames(),
+      Promise.all(weeks.filter((w) => w >= 1).map((w) => this.memo(`tx${w}`, () => api.getTransactions(this.leagueId, w, this.fetcher)))),
+    ]);
+    const out: Transaction[] = [];
+    for (const t of lists.flat()) {
+      const teams = t.roster_ids.map((rid) => {
+        const pick = (m: Record<string, number> | null) =>
+          Object.entries(m ?? {}).filter(([, r]) => r === rid).map(([id]) => toPlayer(id, players[id]));
+        return { teamId: String(rid), teamName: names.get(rid)?.name ?? `Team ${rid}`, adds: pick(t.adds), drops: pick(t.drops) };
+      });
+      out.push({ type: t.type, status: t.status, week: t.leg, at: t.status_updated || t.created, teams, bid: t.settings?.waiver_bid ?? null });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
+
   async getTrendingAvailable(limit = 10): Promise<AvailablePlayer[]> {
     const avail = await this.getAvailablePlayers({ limit: 100000 });
     return avail

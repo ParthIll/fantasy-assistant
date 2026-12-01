@@ -6,7 +6,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type {
+import type { SleeperTransaction,
   SleeperLeague,
   SleeperMatchup,
   SleeperPlayersMap,
@@ -78,6 +78,11 @@ export function getMatchups(
   fetcher?: Fetcher,
 ): Promise<SleeperMatchup[]> {
   return get(`/league/${leagueId}/matchups/${week}`, fetcher);
+}
+
+/** Transactions for one week ("round"). Sleeper only lists processed ones (complete or failed). */
+export function getTransactions(leagueId: string, week: number, fetcher?: Fetcher): Promise<SleeperTransaction[]> {
+  return get(`/league/${leagueId}/transactions/${week}`, fetcher);
 }
 
 export function getTrending(

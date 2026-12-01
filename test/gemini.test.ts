@@ -60,8 +60,28 @@ describe("GeminiChat", () => {
   });
 
   it("explains a used-up free quota", async () => {
-    const { fetchImpl } = fake([429]);
-    const chat = new GeminiChat({ apiKey: "k", system: () => "", tools, fetchImpl });
+    const { fetchImpl } = fake([429, 429, 429, 429, 429]);
+    const chat = new GeminiChat({ apiKey: "k", system: () => "", tools, fetchImpl, sleep: async () => {} });
     await expect(chat.ask("hi")).rejects.toThrow(/quota/);
+  });
+});
+
+describe("GeminiChat when Gemini is busy", () => {
+  it("retries, then falls back to a lighter model", async () => {
+    const { fetchImpl, requests } = fake([503, 503, 503, reply([{ text: "From the lite model." }])]);
+    const chat = new GeminiChat({ apiKey: "k", system: () => "", tools, fetchImpl, sleep: async () => {} });
+    expect(await chat.ask("hi")).toBe("From the lite model.");
+    expect(requests.map((r) => r.url.split("/models/")[1])).toEqual([
+      "gemini-3.8-flash:generateContent",
+      "gemini-3.8-flash:generateContent",
+      "gemini-3.8-flash:generateContent",
+      "gemini-3.5-flash-lite:generateContent",
+    ]);
+  });
+  it("doesn't retry a bad request", async () => {
+    const { fetchImpl, requests } = fake([400]);
+    const chat = new GeminiChat({ apiKey: "k", system: () => "", tools, fetchImpl, sleep: async () => {} });
+    await expect(chat.ask("hi")).rejects.toThrow(/error \(400\)/);
+    expect(requests).toHaveLength(1);
   });
 });

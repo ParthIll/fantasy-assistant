@@ -6,12 +6,13 @@
 //  * Sleeper's public API is read-only, so a confirmed move is handed off to the
 //    Sleeper app with a link (the owner taps it to finish). Nothing is auto-submitted.
 import { randomInt } from "node:crypto";
-import { formatAvailable, formatLeague, formatMatchups, formatPlayerSearch, formatStandings, formatTeam } from "../assistant/format.js";
+import { GeminiError } from "../ai/gemini.js";
+import { describeTx, PENDING_NOTE, formatAvailable, formatLeague, formatMatchups, formatPlayerSearch, formatStandings, formatTeam } from "../assistant/format.js";
 import type { LeagueState } from "../ai/tools.js";
 import { resolvePlayers, resolveTeam } from "../ai/tools.js";
 import { evaluateTrade, findPlayerByName, findTeam, findTrades } from "../trade/finder.js";
 import type { Player, Trade } from "../trade/types.js";
-import { nameGuess, parse, parseLoose, type Intent } from "./parser.js";
+import { nameGuess, parse, parseLoose, scoreIntents, type Intent } from "./parser.js";
 
 export const CONFIRM_TTL_MS = 10 * 60 * 1000;
 
@@ -146,8 +147,19 @@ export class Engine {
         return this.prepareAddDrop(i.add, i.drop);
       case "unknown":
         if (this.deps.ai) {
+          // Questions the rules answer exactly don't need the AI.
+          const exact = parseLoose(i.text);
+          if (exact?.kind === "my_moves") return this.myMoves();
+          if (exact?.kind === "league_moves") return this.leagueMoves();
           await this.deps.league(); // make sure tools have fresh data
-          return (await this.deps.ai.ask(i.text)) || "I don't have an answer for that.";
+          try {
+            return (await this.deps.ai.ask(i.text)) || "I don't have an answer for that.";
+          } catch (e) {
+            // AI down or out of free quota: fall back to the built-in rules.
+            const why = e instanceof GeminiError ? e.message : "the AI didn't respond";
+            console.error("AI chat failed:", e instanceof GeminiError ? `${e.status} ${e.detail.slice(0, 200)}` : e);
+            return `(AI is unavailable: ${why}. Here's my best answer without it.)\n` + (await this.answerLoosely(i.text));
+          }
         }
         return this.answerLoosely(i.text);
     }
@@ -159,6 +171,8 @@ export class Engine {
     const loose = parseLoose(text);
     if (loose?.kind === "start_sit") return this.startSit(loose.names);
     if (loose?.kind === "injuries") return this.injuries();
+    if (loose?.kind === "my_moves") return this.myMoves();
+    if (loose?.kind === "league_moves") return this.leagueMoves();
     if (loose) return this.dispatch(loose as Intent);
 
     // Maybe they just named a team or a player: "Mike?", "how's Bijan doing".
@@ -172,12 +186,43 @@ export class Engine {
       if (players.length) return formatPlayerSearch(players);
       if (team) return formatTeam(team);
     }
+    const close = scoreIntents(text).slice(0, 2).map((x) => LABELS[x.kind]).filter(Boolean);
+    if (close.length)
+      return `I'm not sure what you're asking. Did you mean ${close.join(" or ")}? Try asking it that way, or text "help".`;
     return [
       "I'm not sure what you mean. I understand things like:",
       "\"standings\", \"my matchup\", \"waivers RB\", \"trades for WR\",",
       "\"should I trade X for Y\", \"pick up X drop Y\", or a player's name.",
-      "Add a free Gemini key to chat about anything.",
+      ...(this.aiEnabled ? [] : ["Add a free Gemini key to chat about anything."]),
     ].join("\n");
+  }
+
+  /** Moves staged or confirmed in this app, plus your processed Sleeper moves. */
+  async myMoves(): Promise<string> {
+    const s = await this.deps.league();
+    const lines: string[] = [];
+    if (this.pending && this.now() <= this.pending.expires)
+      lines.push(`Waiting for your OK here: ${this.pending.summary} (reply YES ${this.pending.code}).`);
+    const recent = this.confirmed.slice(-3);
+    if (recent.length) lines.push("Confirmed here, to finish in Sleeper:", ...recent.map((m) => `  ${m.summary}`));
+    lines.push(PENDING_NOTE);
+    if (s.myTeam) {
+      const week = (await s.provider.getLeague()).currentWeek;
+      const mine = (await s.provider.getTransactions([week, week - 1]))
+        .filter((t) => t.teams.some((x) => x.teamId === s.myTeam!.id))
+        .slice(0, 6);
+      lines.push(mine.length ? "Your recent processed moves:" : "No processed moves for you in the last two weeks.");
+      for (const t of mine) lines.push("  " + describeTx(t, s.myTeam.id));
+    }
+    return lines.join("\n");
+  }
+
+  async leagueMoves(): Promise<string> {
+    const s = await this.deps.league();
+    const week = (await s.provider.getLeague()).currentWeek;
+    const txs = (await s.provider.getTransactions([week, week - 1])).filter((t) => t.status === "complete").slice(0, 10);
+    if (!txs.length) return "No league moves in the last two weeks.";
+    return "Recent league moves:\n" + txs.map((t) => "  " + describeTx(t)).join("\n");
   }
 
   private async startSit(names: string[] = []): Promise<string> {
@@ -343,3 +388,18 @@ const leagueLink = (id: string) => `https://sleeper.com/leagues/${id}`;
 function tradeLine(t: Trade): string {
   return `With ${t.partnerName}: give ${names(t.give)}, get ${names(t.get)}. You ${signed(t.myGain)}, them ${signed(t.theirGain)}, ${Math.round(t.fairness * 100)}% fair.`;
 }
+
+const LABELS: Record<string, string> = {
+  my_moves: "your recent moves",
+  league_moves: "the league's recent moves",
+  start_sit: "start/sit help",
+  injuries: "your injuries",
+  available: "the best free agents",
+  trade_ideas: "trade ideas",
+  standings: "the standings",
+  matchups: "your matchup",
+  roster: "your roster",
+  trending: "trending pickups",
+  league: "league settings",
+};
+

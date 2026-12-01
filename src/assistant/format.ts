@@ -9,6 +9,7 @@ import type {
   PlayerSearchResult,
   Standing,
   Team,
+  Transaction,
 } from "../platform/types.js";
 
 const pl = (p: Player) =>
@@ -85,4 +86,20 @@ export function formatPlayerSearch(ps: PlayerSearchResult[]): string {
   return ps
     .map((p) => `${pl(p)}: ${p.ownedBy ? `on ${p.ownedBy.teamName}` : "available (not rostered)"}`)
     .join("\n");
+}
+
+export const PENDING_NOTE =
+  "Sleeper keeps waiver claims private until they process, so I can't see your pending claims. Check them in the Sleeper app: your league > Players > Waivers.";
+
+export function describeTx(t: Transaction, myTeamId?: string): string {
+  const day = new Date(t.at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const list = (ps: { name: string }[]) => ps.map((p) => p.name).join(", ");
+  const kind = t.type === "waiver" ? "Waiver" : t.type === "free_agent" ? "Free agent" : t.type === "trade" ? "Trade" : t.type;
+  if (t.type === "trade") return `${day} ${kind}: ` + t.teams.map((x) => `${x.teamName} got ${list(x.adds) || "nothing"}`).join("; ");
+  const side = (myTeamId && t.teams.find((x) => x.teamId === myTeamId)) || t.teams[0];
+  const who = myTeamId ? "" : `${side?.teamName}: `;
+  const parts = [side?.adds.length ? `added ${list(side.adds)}` : "", side?.drops.length ? `dropped ${list(side.drops)}` : ""].filter(Boolean);
+  const bid = t.bid ? ` ($${t.bid})` : "";
+  const failed = t.status === "failed" ? " (claim failed)" : "";
+  return `${day} ${kind}${bid}: ${who}${parts.join(", ") || "no players"}${failed}`;
 }

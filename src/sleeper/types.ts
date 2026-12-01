@@ -91,3 +91,16 @@ export interface SleeperTrendingPlayer {
   player_id: string;
   count: number;
 }
+
+export interface SleeperTransaction {
+  transaction_id: string;
+  type: "waiver" | "free_agent" | "trade" | string;
+  status: "complete" | "failed" | string;
+  roster_ids: number[];
+  adds: Record<string, number> | null;
+  drops: Record<string, number> | null;
+  created: number;
+  status_updated: number;
+  settings?: { waiver_bid?: number } | null;
+  leg: number;
+}

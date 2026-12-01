@@ -80,6 +80,15 @@ export interface AvailablePlayer extends Player {
   rank: number | null; // platform's overall rank; lower is better
 }
 
+export interface Transaction {
+  type: "waiver" | "free_agent" | "trade" | string;
+  status: "complete" | "failed" | string;
+  week: number;
+  at: number; // ms timestamp when it was processed
+  teams: { teamId: string; teamName: string; adds: Player[]; drops: Player[] }[];
+  bid: number | null;
+}
+
 export interface LeagueProvider {
   readonly platform: Platform;
   getLeague(): Promise<LeagueInfo>;

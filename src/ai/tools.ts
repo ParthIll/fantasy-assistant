@@ -8,6 +8,8 @@ import {
   formatPlayerSearch,
   formatStandings,
   formatTeam,
+  describeTx,
+  PENDING_NOTE,
 } from "../assistant/format.js";
 import type { Team as PlatformTeam } from "../platform/types.js";
 import type { SleeperProvider } from "../sleeper/provider.js";
@@ -132,6 +134,20 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
       description: "Find any player by name and show which team in this league owns them, if any.",
       parameters: obj({ name: { type: "string" } }, ["name"]),
       run: async ({ name }) => formatPlayerSearch(await state().provider.findPlayers(name)),
+    },
+    {
+      name: "get_transactions",
+      description:
+        "Processed league moves (waiver claims that cleared or failed, free-agent adds and drops, trades) for the current and previous week. Pending waiver claims are NOT visible through Sleeper's public data; say so if the user asks about pending claims.",
+      parameters: obj({ mine_only: { type: "boolean", description: "Only the user's own team's moves." } }),
+      run: async ({ mine_only }) => {
+        const s = state();
+        const week = (await s.provider.getLeague()).currentWeek;
+        let txs = await s.provider.getTransactions([week, week - 1]);
+        if (mine_only && s.myTeam) txs = txs.filter((t) => t.teams.some((x) => x.teamId === s.myTeam!.id));
+        const lines = txs.slice(0, 15).map((t) => describeTx(t, mine_only ? s.myTeam?.id : undefined));
+        return [PENDING_NOTE, lines.length ? lines.join("\n") : "No processed moves in the last two weeks."].join("\n");
+      },
     },
     {
       name: "league_overview",

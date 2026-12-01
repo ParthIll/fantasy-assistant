@@ -100,33 +100,137 @@ export function parse(raw: string): Intent {
   return { kind: "unknown", text: t };
 }
 
-/**
- * Looser, keyword-based reading for everyday wording ("how's my team doing?",
- * "any good receivers out there?"). Used only when there's no AI to ask, so a
- * guess here is better than "I didn't get that".
- */
-export function parseLoose(raw: string): Intent | { kind: "start_sit"; names: string[] } | { kind: "injuries" } | null {
+export type LooseIntent =
+  | Intent
+  | { kind: "start_sit"; names: string[] }
+  | { kind: "injuries" }
+  | { kind: "my_moves" }
+  | { kind: "league_moves" };
+
+interface Rule {
+  kind: string;
+  strong?: RegExp[]; // each match +3
+  weak?: RegExp[]; // each match +1
+  not?: RegExp[]; // any match rules this intent out
+}
+
+// Scored keyword rules for everyday wording. Used only when there's no AI.
+// A question has to clearly win, otherwise we say we're not sure rather than guess.
+const RULES: Rule[] = [
+  {
+    kind: "my_moves",
+    strong: [
+      /\b(my|i)\b.*\b(pending|claims?|bids?|transactions?|moves?|pick ?ups|adds|drops)\b/,
+      /\bpending\b/,
+      /\bwhat (did|have) i (add|drop|pick|claim|trade)/,
+      /\b(did|have) (my|i) .*(clear|go through|process|win|get)/,
+    ],
+    weak: [/\bclaims?\b/, /\bbids?\b/, /\bwaivers? (went|cleared|processed|results?)\b/],
+    not: [/\bwho should\b/, /\bany good\b/, /\brecommend/],
+  },
+  {
+    kind: "league_moves",
+    strong: [
+      /\b(recent|latest|last week'?s?|this week'?s?)\b.*\b(transactions?|moves|adds|pick ?ups|trades|claims)\b/,
+      /\bwho (picked up|added|dropped|claimed|grabbed|traded)\b/,
+      /\bwhat trades (happened|went down|were made)\b/,
+      /\b(league|everyone'?s?) (activity|transactions?|moves)\b/,
+    ],
+    weak: [/\btransactions?\b/, /\bactivity\b/],
+    not: [/\b(my|i)\b/],
+  },
+  {
+    kind: "start_sit",
+    strong: [/\b(start|sit|bench|play)\b.*\b(or|vs\.?|over)\b/, /\bwho should i (start|sit|play|bench)\b/, /\bstart\s*\/\s*sit\b/, /\blineup (help|advice)\b/],
+  },
+  { kind: "injuries", strong: [/\b(injur\w*|hurt)\b/, /\binjury report\b/], weak: [/\b(questionable|doubtful|ruled out)\b/] },
+  {
+    kind: "available",
+    strong: [
+      /\b(waiver wire|free agents?|available)\b/,
+      /\bwho should i (pick ?up|add|grab|claim|stream)\b/,
+      /\b(any|best|good|top)\b.*\b(pick ?ups?|adds?|streamers?|sleepers?)\b/,
+      /\b(recommend|suggest)\b.*\b(pick ?up|add|waiver)/,
+      /\b(any|good|best|top|need|find|who)\b.*\b(qbs?|quarterbacks?|rbs?|running ?backs?|wrs?|receivers?|wide receivers?|tes?|tight ends?|kickers?|defenses?|dsts?)\b.*\b(out there|available|left|to (add|grab|get))\b/,
+      /\b(any|good|best|top)\b.*\b(qbs?|quarterbacks?|rbs?|running ?backs?|wrs?|receivers?|wide receivers?|tes?|tight ends?|kickers?|defenses?|dsts?)\b/,
+    ],
+    weak: [/\bwaivers?\b/, /\bpick ?ups?\b/, /\bstream(ing|er)?\b/, /\b(any|good|best|need|find)\b/],
+    not: [/\b(my|i)\b.*\b(pending|claims?|bids?|put in)\b/, /\bpending\b/],
+  },
+  {
+    kind: "trade_ideas",
+    strong: [/\btrade (ideas|targets|partners|options)\b/, /\bwho (can|should) i trade\b/, /\b(find|any|good) (me )?(a )?trades?\b/],
+    weak: [/\btrad(e|es|ing)\b/, /\bdeal\b/, /\bswap\b/],
+    not: [/\bwhat trades (happened|went down|were made)\b/, /\bwho traded\b/, /\bdeadline\b/],
+  },
+  {
+    kind: "standings",
+    strong: [/\b(standings|first place|1st place|last place|in the lead|playoff (picture|race|spot))\b/, /\bwho'?s? (winning|leading) the league\b/],
+    weak: [/\b(rank|ranked|leader|leading|best team|worst team|record)\b/],
+  },
+  {
+    kind: "matchups",
+    strong: [/\b(my matchup|my opponent|am i winning|am i losing|who am i (playing|facing|against))\b/, /\bhow'?s? my week\b/, /\b(score|scores) this week\b/],
+    weak: [/\b(matchup|opponent|winning|losing|score|this week)\b/],
+  },
+  {
+    kind: "roster",
+    strong: [/\b(my (team|roster|players|guys)|who do i have|how'?s my team)\b/],
+    weak: [/\broster\b/],
+    not: [/\b(injur\w*|hurt|trade|pending|claims?|matchup|winning|losing)\b/],
+  },
+  { kind: "trending", strong: [/\b(trending|everyone'?s? (adding|picking up)|hot (pick ?ups?|adds?))\b/] },
+  { kind: "league", strong: [/\b(trade deadline|league settings|scoring settings|faab budget)\b/], weak: [/\b(settings|scoring|ppr|faab|rules|deadline)\b/] },
+];
+
+/** Every rule's score for this text, best first. Exported for tests and for the "not sure" reply. */
+export function scoreIntents(raw: string): { kind: string; score: number }[] {
   const low = raw.toLowerCase();
-  const has = (re: RegExp) => re.test(low);
+  return RULES.map((r) => {
+    if (r.not?.some((re) => re.test(low))) return { kind: r.kind, score: 0 };
+    const score = (r.strong ?? []).filter((re) => re.test(low)).length * 3 + (r.weak ?? []).filter((re) => re.test(low)).length;
+    return { kind: r.kind, score };
+  })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+}
+
+/**
+ * Reads everyday wording ("how's my team doing?", "any good receivers out there?").
+ * Returns null unless one meaning clearly wins, so the caller can say it isn't sure
+ * instead of answering the wrong question.
+ */
+export function parseLoose(raw: string): LooseIntent | null {
+  const ranked = scoreIntents(raw);
+  const top = ranked[0];
+  if (!top || top.score < 2 || (ranked[1] && ranked[1].score >= top.score)) return null;
+  const low = raw.toLowerCase();
   const position = findPosition(low);
-  if (has(/\b(start|sit|bench|lineup|play)\b.*\b(or|vs|over)\b|\bwho should i (start|sit|play)\b|\bstart\s*\/\s*sit\b/)) {
-    const m = raw.match(/([A-Za-z.' -]+?)\s+(?:or|vs\.?|over)\s+([A-Za-z.' -]+?)[?.!]*$/i);
-    const clean = (x: string) => x.replace(/^.*\b(start|sit|play|bench)\b,?\s*/i, "").trim();
-    return { kind: "start_sit", names: m ? [clean(m[1]), clean(m[2])].filter(Boolean) : [] };
+  switch (top.kind) {
+    case "start_sit": {
+      const m = raw.match(/([A-Za-z.' -]+?)\s+(?:or|vs\.?|over)\s+([A-Za-z.' -]+?)[?.!]*$/i);
+      const clean = (x: string) => x.replace(/^.*\b(start|sit|play|bench)\b,?\s*/i, "").trim();
+      return { kind: "start_sit", names: m ? [clean(m[1]), clean(m[2])].filter(Boolean) : [] };
+    }
+    case "available":
+      return { kind: "available", position };
+    case "trade_ideas": {
+      let partner: string | null = raw.match(/\b(?:with|from)\s+([^?.!,]+?)(?:\s+for\b.*)?$/i)?.[1]?.trim() ?? null;
+      if (partner && /^(for\b.*|a|an|someone|anyone|somebody|anybody|who|me)$/i.test(partner)) partner = null;
+      return { kind: "trade_ideas", partner, position: position && ["QB", "RB", "WR", "TE"].includes(position) ? position : null, target: null };
+    }
+    case "matchups":
+      return { kind: "matchups", week: null, mine: true };
+    case "roster":
+      return { kind: "roster", team: "me" };
+    case "my_moves":
+    case "league_moves":
+    case "injuries":
+    case "standings":
+    case "trending":
+    case "league":
+      return { kind: top.kind } as LooseIntent;
   }
-  if (has(/\b(injur|hurt|questionable|doubtful|out this week|ir\b)/)) return { kind: "injuries" };
-  if (has(/\b(waiver|free agent|pick ?up|pickups|available|sleeper pick|grab|stream)/) || (position && has(/\b(any|good|best|need|find|who)\b/) && !has(/\btrade/)))
-    return { kind: "available", position };
-  if (has(/\btrad(e|es|ing)\b|\bdeal\b|\bswap\b/)) {
-    let partner: string | null = raw.match(/\b(?:with|from)\s+([^?.!,]+?)(?:\s+for\b.*)?$/i)?.[1]?.trim() ?? null;
-    if (partner && /^(for\b.*|a|an|someone|anyone|somebody|anybody|who|me)$/i.test(partner)) partner = null;
-    return { kind: "trade_ideas", partner, position: position && ["QB", "RB", "WR", "TE"].includes(position) ? position : null, target: null };
-  }
-  if (has(/\b(standing|rank|first place|1st place|leader|leading|best team|worst team|last place|playoff)/)) return { kind: "standings" };
-  if (has(/\b(matchup|opponent|winning|losing|score|playing against|this week|how am i doing|how'?s my week)/)) return { kind: "matchups", week: null, mine: true };
-  if (has(/\b(my team|my roster|my players|my guys|how'?s my team|who do i have)\b/)) return { kind: "roster", team: "me" };
-  if (has(/\b(trending|hot|popular|everyone(?:'s| is) adding)\b/)) return { kind: "trending" };
-  if (has(/\b(settings|scoring|ppr|faab|budget|rules|deadline)\b/)) return { kind: "league" };
   return null;
 }
 

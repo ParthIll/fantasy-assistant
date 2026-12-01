@@ -133,3 +133,25 @@ describe("everyday wording without AI", () => {
     expect(await e.handle("tell me a joke")).toContain("not sure what you mean");
   });
 });
+
+describe("AI fallbacks", () => {
+  it("answers with rules and a friendly note when the AI fails", async () => {
+    const { GeminiError } = await import("../src/ai/gemini.js");
+    const ai = { ask: async () => { throw new GeminiError("Gemini is busy right now", 503, "raw"); }, reset() {} };
+    const { e, me } = engine({ ai });
+    const [a, b] = me.players.slice(0, 2).map((p) => p.name.split(" ").at(-1));
+    const r = await e.handle(`who should I start, ${a} or ${b}?`);
+    expect(r).toContain("valued higher");
+    expect(r).toContain("AI is unavailable: Gemini is busy right now");
+    expect(r).not.toContain("raw");
+  });
+  it("answers pending-claims questions without the AI", async () => {
+    const asked: string[] = [];
+    const ai = { ask: async (t: string) => (asked.push(t), "ai"), reset() {} };
+    const { e } = engine({ ai });
+    (e as any).deps.league = async () => ({ ...(await (engine().e as any).deps.league()), provider: { ...(await (engine().e as any).deps.league()).provider, getLeague: async () => ({ id: "L", currentWeek: 12 }), getTransactions: async () => [] } });
+    const r = await e.handle("what are my pending waivers");
+    expect(r).toContain("can't see your pending claims");
+    expect(asked).toEqual([]);
+  });
+});
