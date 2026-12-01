@@ -146,7 +146,8 @@ function push(m){history.push(m);save();render(m);scroll()}
 let typingEl=null,slowTimer=null;
 function typing(on){
   if(on){typingEl=document.createElement('div');typingEl.className='typing';typingEl.innerHTML='<i></i><i></i><i></i>';msgs.appendChild(typingEl);scroll();
-    slowTimer=setTimeout(()=>{if(typingEl){typingEl.insertAdjacentHTML('beforeend','<small>Waking up the server…</small>');scroll()}},5000)}
+    const note=(t)=>{if(!typingEl)return;let s=typingEl.querySelector('small');if(!s){s=document.createElement('small');typingEl.appendChild(s)}s.textContent=t;scroll()};
+    slowTimer=setTimeout(()=>{note('Thinking…');slowTimer=setTimeout(()=>note('Still working. The server may be waking up…'),20000)},4000)}
   else{clearTimeout(slowTimer);typingEl&&typingEl.remove();typingEl=null}
 }
 async function api(path,body){

@@ -39,6 +39,8 @@ export interface EngineDeps {
   league: () => Promise<LeagueState>;
   refresh?: () => Promise<unknown>;
   ai?: AiChat | null;
+  /** Give up on the AI after this long and answer with the rules instead. */
+  aiTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -168,7 +170,17 @@ export class Engine {
           if (exact?.kind === "league_moves") return this.leagueMoves();
           await this.deps.league(); // make sure tools have fresh data
           try {
-            return (await this.deps.ai.ask(i.text)) || "I don't have an answer for that.";
+            const ms = this.deps.aiTimeoutMs ?? 45_000;
+            let timer: NodeJS.Timeout | undefined;
+            const tooSlow = new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new AiError("the AI took too long", 504)), ms);
+              timer.unref?.();
+            });
+            try {
+              return (await Promise.race([this.deps.ai.ask(i.text), tooSlow])) || "I don't have an answer for that.";
+            } finally {
+              clearTimeout(timer);
+            }
           } catch (e) {
             // AI down or out of free quota: fall back to the built-in rules.
             const why = e instanceof AiError ? e.message : "the AI didn't respond";

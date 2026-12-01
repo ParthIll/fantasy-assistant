@@ -32,7 +32,7 @@ describe("parser", () => {
   for (const [text, want] of cases) it(text, () => expect(parse(text)).toMatchObject(want));
 });
 
-function engine(opts: { ai?: any; now?: () => number } = {}) {
+function engine(opts: { ai?: any; now?: () => number; aiTimeoutMs?: number } = {}) {
   const ctx = fixtureLeague();
   const me = ctx.teams[0];
   const all = ctx.teams.flatMap((t) => t.players.map((p) => ({ p, t })));
@@ -144,6 +144,14 @@ describe("AI fallbacks", () => {
     expect(r).toContain("valued higher");
     expect(r).toContain("AI is unavailable: Gemini is busy right now");
     expect(r).not.toContain("raw");
+  });
+  it("falls back to rules when the AI is too slow", async () => {
+    const ai = { ask: () => new Promise<string>(() => {}), reset() {} };
+    const { e, me } = engine({ ai, aiTimeoutMs: 20 });
+    const [a, b] = me.players.slice(0, 2).map((p) => p.name.split(" ").at(-1));
+    const r = await e.handle(`who should I start, ${a} or ${b}?`);
+    expect(r).toContain("AI is unavailable: the AI took too long");
+    expect(r).toContain("valued higher");
   });
   it("answers pending-claims questions without the AI", async () => {
     const asked: string[] = [];
