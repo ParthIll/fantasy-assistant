@@ -288,7 +288,7 @@ export class Engine {
   // ---------- trades ----------
 
   private async tradeIdeas(i: Extract<Intent, { kind: "trade_ideas" }>): Promise<string> {
-    const { ctx, myRosterId } = await this.deps.league();
+    const { ctx, myRosterId, insights } = await this.deps.league();
     const partner = i.partner ? resolveTeam(ctx, i.partner) : undefined;
     if (i.partner && !partner) return `No team matched "${i.partner}".`;
     const target = i.target ? resolvePlayers(ctx, [i.target]) : null;
@@ -299,6 +299,7 @@ export class Engine {
       mustGet: target?.ok.map((p) => p.id),
       perPartnerLimit: partner ? 3 : 1, // spread ideas across teams
       limit: 3,
+      insights,
     });
     if (!trades.length) return "I didn't find any trades that help both sides. Try a different position or partner.";
     return trades.map((t, n) => `${n + 1}. ${tradeLine(t)}`).join("\n") + '\nText "offer ... for ..." to send one.';
@@ -307,7 +308,19 @@ export class Engine {
   private async evaluate(give: string[], get: string[], partnerName: string | null): Promise<string> {
     const res = await this.resolveTrade(give, get, partnerName);
     if (typeof res === "string") return res;
-    const t = evaluateTrade(res.ctx, res.myRosterId, res.partnerId, res.give, res.get);
+    const t = evaluateTrade(res.ctx, res.myRosterId, res.partnerId, res.give, res.get, res.insights);
+    if (t.outlook) {
+      const pts = t.outlook.me.perWeek;
+      const verdict =
+        pts >= 1 && t.fairness >= 0.8
+          ? "Good for you, and fair enough that they might say yes."
+          : pts >= 1
+            ? "Good for your lineup, but lopsided by market value, so they'll likely say no."
+            : pts <= -1
+              ? "I'd pass: it makes your projected lineup weaker."
+              : "Roughly a wash for your projected lineup.";
+      return `${tradeLine(t)}\n${verdict}`;
+    }
     const verdict =
       t.myGain > 150 && t.fairness >= 0.8
         ? "Good for you, and fair enough that they might say yes."
@@ -331,7 +344,7 @@ export class Engine {
   }
 
   private async resolveTrade(give: string[], get: string[], partnerName: string | null) {
-    const { ctx, myRosterId } = await this.deps.league();
+    const { ctx, myRosterId, insights } = await this.deps.league();
     if (!give.length || !get.length) return "Tell me both sides, like: offer Chase for Bijan.";
     const me = findTeam(ctx, myRosterId);
     const g = resolvePlayers(ctx, give, me);
@@ -349,7 +362,7 @@ export class Engine {
     if (owners.size > 1) return "Those players are on different teams. One trade per team for now.";
     const partnerId = [...owners][0];
     partner ??= findTeam(ctx, partnerId);
-    return { ctx, myRosterId, partnerId, give: g.ok, get: getPlayers };
+    return { ctx, myRosterId, partnerId, give: g.ok, get: getPlayers, insights };
   }
 
   // ---------- waivers ----------
@@ -413,7 +426,13 @@ const signed = (n: number) => `${n >= 0 ? "+" : ""}${Math.round(n)}`;
 const leagueLink = (id: string) => `https://sleeper.com/leagues/${id}`;
 
 function tradeLine(t: Trade): string {
-  return `With ${t.partnerName}: give ${names(t.give)}, get ${names(t.get)}. You ${signed(t.myGain)}, them ${signed(t.theirGain)}, ${Math.round(t.fairness * 100)}% fair.`;
+  const base = `With ${t.partnerName}: give ${names(t.give)}, get ${names(t.get)}.`;
+  if (t.outlook) {
+    const pts = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(1)}`;
+    const po = t.outlook.me.playoffs ? `, ${pts(t.outlook.me.playoffs)} in playoff weeks` : "";
+    return `${base} Your lineup ${pts(t.outlook.me.perWeek)} pts/wk projected${po}; theirs ${pts(t.outlook.them.perWeek)}. ${Math.round(t.fairness * 100)}% fair by value.`;
+  }
+  return `${base} You ${signed(t.myGain)}, them ${signed(t.theirGain)}, ${Math.round(t.fairness * 100)}% fair.`;
 }
 
 const LABELS: Record<string, string> = {

@@ -1,3 +1,5 @@
+import type { Insights } from "../insights/model.js";
+import { TradeLens } from "../insights/trade.js";
 import { teamStrength, sum } from "./lineup.js";
 import type { LeagueContext, Player, Team, Trade } from "./types.js";
 
@@ -13,6 +15,9 @@ export interface FindOptions {
   minGain?: number; // noise floor for both sides' gain (default 150 value points)
   limit?: number; // results to return (default 10)
   perPartnerLimit?: number; // default 3 when searching all partners
+  /** Projections, matchups, byes and injuries. When given, trades are ranked on projected
+   *  lineup points blended with market value instead of market value alone. */
+  insights?: Insights | null;
 }
 
 // GUESS: consolidation premium. Package value is a p-norm of player values, so one
@@ -69,6 +74,7 @@ export function evaluateTrade(
   partnerRosterId: number,
   give: Player[],
   get: Player[],
+  lens?: TradeLens | Insights | null,
 ): Trade {
   const me = findTeam(ctx, myRosterId);
   const them = findTeam(ctx, partnerRosterId);
@@ -97,6 +103,12 @@ export function evaluateTrade(
   if (get.length < give.length) reasons.push("You consolidate depth into fewer, better players");
   if (get.length > give.length) reasons.push("You turn one player into more depth");
 
+  const l = lens instanceof TradeLens ? lens : lens ? new TradeLens(ctx, lens) : null;
+  const outlook = l ? l.outlook(me, them, give, get, myGain, theirGain) : undefined;
+  // With projections: each side's edge blends value gain and projected points.
+  const mine = outlook ? outlook.me.edge : myGain;
+  const theirs = outlook ? outlook.them.edge : theirGain;
+
   return {
     myRosterId,
     partnerRosterId,
@@ -109,8 +121,9 @@ export function evaluateTrade(
     getValue: sum(get.map((p) => p.value)),
     fairness: fair,
     // Favor trades that help me, but only ones the other side also benefits from.
-    score: myGain + 0.75 * Math.min(theirGain, myGain) + 1000 * (fair - 1),
+    score: mine + 0.75 * Math.min(theirs, mine) + 1000 * (fair - 1),
     reasons,
+    ...(outlook ? { outlook } : {}),
   };
 }
 
@@ -134,6 +147,7 @@ export function findTrades(ctx: LeagueContext, myRosterId: number, opts: FindOpt
       (!mustGet || t.players.some((p) => mustGet.has(p.id))),
   );
 
+  const lens = opts.insights && opts.insights.remainingWeeks.length ? new TradeLens(ctx, opts.insights) : null;
   const myBefore = teamStrength(me, ctx.settings).total;
   const myGives = combos(pool(me, size, mustGive, untouchable), maxK);
   const results: Trade[] = [];
@@ -157,12 +171,23 @@ export function findTrades(ctx: LeagueContext, myRosterId: number, opts: FindOpt
         if (fair < minFair) continue;
         const myGain =
           teamStrength({ rosterId: me.rosterId, players: swap(me.players, give, get) }, ctx.settings).total - myBefore;
-        if (myGain < minGain) continue;
+        if (!lens && myGain < minGain) continue;
         const theirGain =
           teamStrength({ rosterId: them.rosterId, players: swap(them.players, get, give) }, ctx.settings).total -
           theirBefore;
-        if (theirGain < minGain) continue;
-        results.push(evaluateTrade(ctx, myRosterId, them.rosterId, give, get));
+        if (!lens && theirGain < minGain) continue;
+        if (lens) {
+          // Cheap pre-check on my side first, then the partner's.
+          const mine = lens.side(me, give, get, myGain).pts;
+          if (mine.edge < minGain) continue;
+          // In redraft a trade has to make the user's lineup better, not just win on value.
+          if (!ctx.settings.dynasty && mine.perWeek < 0.5) continue;
+          const theirs = lens.side(them, get, give, theirGain).pts;
+          if (theirs.edge < minGain / 2) continue;
+          // In redraft, don't pitch deals that clearly make their lineup worse: they won't bite.
+          if (!ctx.settings.dynasty && theirs.perWeek < -1) continue;
+        }
+        results.push(evaluateTrade(ctx, myRosterId, them.rosterId, give, get, lens));
       }
     }
   }

@@ -2,6 +2,8 @@
 // lookups plus the trade context (rosters with market values) for trade math.
 import { getUser } from "../sleeper/client.js";
 import { findLeaguesForUsername, SleeperProvider } from "../sleeper/provider.js";
+import { loadInsights } from "../insights/league.js";
+import type { Insights } from "../insights/model.js";
 import { loadLeague } from "../trade/league.js";
 import type { LeagueState } from "../ai/tools.js";
 
@@ -67,6 +69,26 @@ export class MyLeague {
     const [myTeam, ctx] = await Promise.all([provider.teamForUser(user.user_id), loadLeague(leagueId)]);
     const mine = ctx.teams.find((t) => t.ownerId === user.user_id);
     if (!mine) throw new Error(`${this.cfg.username} has no team in league ${leagueId}`);
-    return { provider, myTeam, ctx, myRosterId: mine.rosterId };
+    const insights = await this.loadInsights(ctx);
+    return { provider, myTeam, ctx, myRosterId: mine.rosterId, insights };
+  }
+
+  /**
+   * Projections, matchups and form from free sources. Optional: on failure or a slow
+   * source, keep the last good copy (or none) so the rest of the app still works.
+   */
+  private async loadInsights(ctx: Awaited<ReturnType<typeof loadLeague>>): Promise<Insights | null> {
+    const previous = this.state?.insights ?? null;
+    try {
+      const ins = await Promise.race([
+        loadInsights(ctx),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timed out after 60s")), 60_000)),
+      ]);
+      for (const w of ins.warnings) console.warn(`[insights] ${w}`);
+      return ins;
+    } catch (e) {
+      console.warn(`[insights] not loaded: ${e instanceof Error ? e.message : e}`);
+      return previous;
+    }
   }
 }

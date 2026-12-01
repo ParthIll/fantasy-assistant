@@ -20,6 +20,9 @@ export function parseSettings(league: SleeperLeague): LeagueSettings {
     dynasty: (league.settings?.type ?? 0) === 2,
     tradeDeadlineWeek: league.settings?.trade_deadline ?? null,
     playoffWeekStart: league.settings?.playoff_week_start ?? null,
+    scoring: league.scoring_settings ?? {},
+    playoffTeams: league.settings?.playoff_teams ?? null,
+    playoffRoundType: league.settings?.playoff_round_type ?? null,
   };
 }
 
@@ -66,6 +69,7 @@ function toPlayer(id: string, players: SleeperPlayersMap, values: Map<string, Va
     age: p?.age ?? v?.age ?? null,
     injury: p?.injury_status ?? null,
     value: v?.value ?? 0,
+    trend30Day: v?.trend30Day ?? 0,
   };
 }
 

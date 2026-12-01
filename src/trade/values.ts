@@ -14,9 +14,11 @@ export interface ValueEntry {
   team: string | null;
   age: number | null;
   value: number;
+  trend30Day: number;
 }
 
 const cache = new Map<string, { at: number; data: Map<string, ValueEntry> }>();
+// FantasyCalc's terms: cache and refresh each query at most once every 3 hours.
 const TTL_MS = 6 * 60 * 60 * 1000;
 
 export async function fetchValues(opts: ValueOptions, fetchImpl = fetch): Promise<Map<string, ValueEntry>> {
@@ -50,6 +52,7 @@ export function parseValues(rows: any[]): Map<string, ValueEntry> {
       team: p.maybeTeam ?? null,
       age: p.maybeAge ?? null,
       value: r.value ?? 0,
+      trend30Day: r.trend30Day ?? 0,
     });
   }
   return out;

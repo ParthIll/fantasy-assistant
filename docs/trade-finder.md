@@ -32,7 +32,7 @@ Behind a proxy in Node 22, set `NODE_USE_ENV_PROXY=1` so `fetch` uses `HTTPS_PRO
 
 - FantasyCalc as the value source (free, no key). Alternatives: KeepTradeCut (scrape only), Sleeper projections (weekly points, not trade value).
 - Bench weights (25/12/5%), the 1.5 consolidation exponent, the 80% fairness floor and the 150-point noise floor.
-- Values ignore schedule, bye weeks, playoff weeks, and very recent news.
+- Values alone ignore schedule, bye weeks, playoff weeks, and very recent news. When projections load, trades are ranked on projected lineup points too: see [trade-analysis.md](trade-analysis.md).
 - Draft picks and K/DEF are not traded yet.
 
 ## Plugging into the main chat

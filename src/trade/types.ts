@@ -8,6 +8,7 @@ export interface Player {
   age: number | null;
   injury: string | null; // Sleeper injury_status, e.g. "Questionable", "Out", "IR"
   value: number; // market trade value (FantasyCalc scale, ~0 to ~11000)
+  trend30Day?: number; // FantasyCalc 30-day value change
 }
 
 export interface Team {
@@ -31,6 +32,9 @@ export interface LeagueSettings {
   dynasty: boolean;
   tradeDeadlineWeek: number | null; // Sleeper settings.trade_deadline (99 = none)
   playoffWeekStart: number | null;
+  scoring?: Record<string, number>; // Sleeper scoring_settings
+  playoffTeams?: number | null;
+  playoffRoundType?: number | null; // Sleeper playoff_round_type: 0 one week per round, 1 two-week final, 2 two weeks each
 }
 
 export interface LeagueContext {
@@ -60,4 +64,23 @@ export interface Trade {
   fairness: number; // 0..1, 1 = even by market value (with consolidation premium)
   score: number;
   reasons: string[];
+  /** Projected-points view (present when matchup/projection data loaded). */
+  outlook?: TradeOutlook;
+}
+
+export interface SidePoints {
+  /** Change in projected starting-lineup points over the remaining regular-season weeks. */
+  regular: number;
+  /** Change over the fantasy playoff weeks. */
+  playoffs: number;
+  /** Weighted change per week (playoff weeks count extra for contenders). */
+  perWeek: number;
+  /** Combined score in market-value units: blends value gain and projected points. */
+  edge: number;
+}
+
+export interface TradeOutlook {
+  me: SidePoints;
+  them: SidePoints;
+  notes: string[];
 }

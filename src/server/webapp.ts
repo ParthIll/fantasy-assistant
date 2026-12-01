@@ -76,6 +76,8 @@ header .wrap{display:flex;align-items:center;gap:12px}
 #chips button{flex:none;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:7px 13px;font-size:14px}
 footer{background:var(--surface);border-top:1px solid var(--line);padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
 footer .wrap{display:flex;gap:8px;align-items:flex-end}
+.credit{font-size:11px;color:var(--muted);text-align:center;padding-top:6px}
+.credit a{color:inherit}
 textarea{flex:1;min-width:0;resize:none;max-height:120px;font:inherit;font-size:16px;line-height:1.35;padding:9px 14px;border-radius:20px;border:1px solid var(--line);background:var(--bg);color:var(--ink);outline:none}
 textarea:focus{border-color:var(--accent)}
 #send{flex:none;width:40px;height:40px;border-radius:50%;border:0;background:var(--accent);color:#fff;display:grid;place-items:center}
@@ -102,7 +104,7 @@ textarea:focus{border-color:var(--accent)}
 <footer><form id="f" class="wrap">
   <textarea id="q" rows="1" placeholder="Message" aria-label="Message" enterkeyhint="send"></textarea>
   <button id="send" aria-label="Send"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
-</form></footer>
+</form><div class="credit">Trade values from <a href="https://fantasycalc.com" target="_blank" rel="noopener">FantasyCalc.com</a>. Stats and projections from Sleeper and nflverse.</div></footer>
 <div id="lock"><div class="avatar"></div><h1>Fantasy Assistant</h1><p>Enter the app password you set on Render.</p>
   <form id="lf"><input id="pw" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password"><button>Unlock</button><div class="err" id="err"></div></form></div>
 <script>

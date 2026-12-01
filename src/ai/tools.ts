@@ -11,7 +11,9 @@ import {
   describeTx,
   PENDING_NOTE,
 } from "../assistant/format.js";
+import type { Insights } from "../insights/model.js";
 import type { Team as PlatformTeam } from "../platform/types.js";
+import { insightTools } from "./insightTools.js";
 import type { SleeperProvider } from "../sleeper/provider.js";
 import { analyzeLeague, teamReport } from "../trade/analysis.js";
 import { evaluateTrade, findPlayerByName, findTeam, findTrades } from "../trade/finder.js";
@@ -30,6 +32,8 @@ export interface LeagueState {
   myTeam: PlatformTeam | null;
   ctx: LeagueContext;
   myRosterId: number;
+  /** Projections, matchups, form, byes. Null if the free data sources couldn't be loaded. */
+  insights?: Insights | null;
 }
 
 const r = Math.round;
@@ -46,10 +50,17 @@ export function tradeJson(t: Trade) {
     partner: t.partnerName,
     you_give: t.give.map(pl),
     you_get: t.get.map(pl),
-    your_gain: r(t.myGain),
-    their_gain: r(t.theirGain),
+    your_value_gain: r(t.myGain),
+    their_value_gain: r(t.theirGain),
     market_fairness: Number(t.fairness.toFixed(2)),
-    notes: t.reasons,
+    ...(t.outlook
+      ? {
+          your_proj_pts_per_week: Number(t.outlook.me.perWeek.toFixed(1)),
+          their_proj_pts_per_week: Number(t.outlook.them.perWeek.toFixed(1)),
+          your_playoff_weeks_pts: Number(t.outlook.me.playoffs.toFixed(1)),
+          outlook: t.outlook.notes,
+        }
+      : { notes: t.reasons }),
   };
 }
 
@@ -152,11 +163,19 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
     {
       name: "league_overview",
       description:
-        "Every team ranked by roster strength (trade value), with each team's weakest and strongest positions. Use to orient before suggesting trade partners.",
+        "Every team ranked by roster strength (trade value) and, when loaded, projected lineup points per week for the rest of the season, with each team's weakest and strongest positions. Use to orient before suggesting trade partners.",
       parameters: obj(),
       run: () => {
         const { ctx, myRosterId } = state();
         const reports = analyzeLeague(ctx).sort((a, b) => a.rank - b.rank);
+        const ins = state().insights;
+        const projAvg = new Map<number, number>();
+        if (ins?.remainingWeeks.length)
+          for (const t of ctx.teams) {
+            const l = ins.lineups(t.players.map((p) => p.id));
+            projAvg.set(t.rosterId, l.reduce((a, b) => a + b.points, 0) / l.length);
+          }
+        const projRank = (rid: number) => 1 + [...projAvg.values()].filter((v) => v > (projAvg.get(rid) ?? 0)).length;
         return JSON.stringify({
           format: `${ctx.settings.numTeams} teams, ${ctx.settings.ppr} PPR, ${ctx.settings.superflex ? "superflex" : "1QB"}, ${ctx.settings.dynasty ? "dynasty" : "redraft"}`,
           trade_deadline_week: ctx.settings.tradeDeadlineWeek === 99 ? null : ctx.settings.tradeDeadlineWeek,
@@ -166,6 +185,7 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
             owner: x.team.ownerName,
             record: `${x.team.wins}-${x.team.losses}`,
             strength_rank: x.rank,
+            ...(projAvg.size ? { proj_pts_per_week: r(projAvg.get(x.team.rosterId)!), proj_rank: projRank(x.team.rosterId) } : {}),
             weakest: x.needs.slice(0, 2).map((n) => n.position),
             strongest: x.strengths.slice(0, 2).map((n) => n.position),
           })),
@@ -197,7 +217,7 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
     {
       name: "find_trades",
       description:
-        "Search for trades that improve BOTH lineups and are near fair by market value. All filters optional. Returns ranked trades with each side's gain.",
+        "Search for trades that improve BOTH teams and are near fair by FantasyCalc market value. When projections are loaded, trades are ranked by projected starting-lineup points over the remaining weeks (byes, injuries, matchups, playoff weeks weighted for contenders) blended with market value. All filters optional. your_value_gain/their_value_gain are FantasyCalc market-value changes; your_proj_pts_per_week is the projected lineup change.",
       parameters: obj({
         partner: { type: "string", description: "Only trade with this team (name, owner, or roster id)." },
         want_positions: { type: "array", items: { type: "string", enum: ["QB", "RB", "WR", "TE"] } },
@@ -223,7 +243,8 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
           untouchable: keep.ok.map((p) => p.id),
           maxPerSide: (args.max_players_per_side ?? 2) as 1 | 2 | 3,
           minFairness: args.min_fairness,
-          limit: 8,
+          limit: 6,
+          insights: state().insights,
         });
         const missing = [...targets.missing, ...offer.missing, ...keep.missing];
         return JSON.stringify({
@@ -236,7 +257,7 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
     {
       name: "evaluate_trade",
       description:
-        "Score a specific trade: each side's lineup gain and market fairness. Players are matched by name on the two rosters.",
+        "Score a specific trade: market fairness, each side's value gain, and (when projections are loaded) each side's projected lineup points per week, playoff-week points, filled or opened lineup holes, and each player's projection, injury, bye and playoff matchups. Players are matched by name on the two rosters.",
       parameters: obj(
         {
           partner: { type: "string", description: "The other team (name, owner, or roster id)." },
@@ -254,8 +275,9 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
         const t = resolvePlayers(ctx, get, them);
         if (g.missing.length || t.missing.length)
           return `Could not find ${[...g.missing.map((n) => `${n} on your roster`), ...t.missing.map((n) => `${n} on ${them.name}`)].join("; ")}.`;
-        return JSON.stringify(tradeJson(evaluateTrade(ctx, myRosterId, them.rosterId, g.ok, t.ok)));
+        return JSON.stringify(tradeJson(evaluateTrade(ctx, myRosterId, them.rosterId, g.ok, t.ok, state().insights)));
       },
     },
+    ...insightTools(state),
   ];
 }
