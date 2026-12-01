@@ -1,7 +1,7 @@
 // Optional AI chat on Google's Gemini API (generateContent with function calling).
 // Only used when GEMINI_API_KEY is set; otherwise the app runs on rules alone.
 // Docs: https://ai.google.dev/gemini-api/docs/generate-content/function-calling
-import { AiError, RETRYABLE } from "./errors.js";
+import { AiError, RETRYABLE, addTurns, type Turn } from "./errors.js";
 import type { ToolDef } from "./tools.js";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
@@ -32,7 +32,7 @@ export interface GeminiOptions {
 }
 
 export class GeminiChat {
-  private history: Content[] = [];
+  private history: Turn[] = [];
   private byName: Map<string, ToolDef>;
 
   constructor(private opts: GeminiOptions) {
@@ -52,14 +52,23 @@ export class GeminiChat {
   }
 
   remember(user: string, reply: string) {
-    this.keep([{ role: "user", parts: [{ text: user }] }, { role: "model", parts: [{ text: reply }] }]);
+    this.history = addTurns(this.history, user, reply, this.opts.maxHistory);
   }
 
-  async ask(text: string): Promise<string> {
+  /** Answers one message. `shared` is the conversation so far when a FallbackChat keeps it. */
+  async ask(text: string, shared?: Turn[]): Promise<string> {
+    const past: Content[] = (shared ?? this.history).map((t) => ({
+      role: t.role === "user" ? "user" : "model",
+      parts: [{ text: t.text }],
+    }));
     const turn: Content[] = [{ role: "user", parts: [{ text }] }];
+    const done = (answer: string) => {
+      if (!shared) this.remember(text, answer);
+      return answer;
+    };
     const maxSteps = this.opts.maxSteps ?? 6;
     for (let step = 0; step < maxSteps; step++) {
-      const res = await this.call([...this.history, ...turn]);
+      const res = await this.call([...past, ...turn]);
       const content: Content | undefined = res.candidates?.[0]?.content;
       if (!content?.parts?.length) {
         const why = res.promptFeedback?.blockReason ?? res.candidates?.[0]?.finishReason ?? "empty reply";
@@ -68,14 +77,14 @@ export class GeminiChat {
       // Send the model's turn back unchanged so thought signatures stay intact.
       turn.push({ role: "model", parts: content.parts });
       const calls = content.parts.filter((p) => p.functionCall);
-      if (!calls.length) {
-        this.keep(turn);
-        return content.parts
-          .filter((p) => typeof p.text === "string" && !p.thought)
-          .map((p) => p.text)
-          .join("")
-          .trim();
-      }
+      if (!calls.length)
+        return done(
+          content.parts
+            .filter((p) => typeof p.text === "string" && !p.thought)
+            .map((p) => p.text)
+            .join("")
+            .trim(),
+        );
       const responses: Part[] = [];
       for (const { functionCall: fc } of calls) {
         const tool = this.byName.get(fc.name);
@@ -91,20 +100,7 @@ export class GeminiChat {
       }
       turn.push({ role: "user", parts: responses });
     }
-    this.keep(turn);
-    return "Sorry, that took too many steps. Try asking a narrower question.";
-  }
-
-  private keep(turn: Content[]) {
-    this.history.push(...turn);
-    const max = this.opts.maxHistory ?? 40;
-    if (this.history.length > max) {
-      // Cut at a plain user text turn so tool calls and their results stay paired.
-      let cut = this.history.length - max;
-      const isUserText = (c: Content) => c.role === "user" && c.parts.some((p) => typeof p.text === "string");
-      while (cut < this.history.length && !isUserText(this.history[cut])) cut++;
-      this.history = this.history.slice(cut);
-    }
+    return done("Sorry, that took too many steps. Try asking a narrower question.");
   }
 
   /** Tries the main model with a couple of retries, then each lighter fallback model once. */

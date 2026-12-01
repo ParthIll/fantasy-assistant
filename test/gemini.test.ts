@@ -56,7 +56,9 @@ describe("GeminiChat", () => {
     expect(JSON.parse(fr.response.result).count).toBeGreaterThan(0);
 
     await chat.ask("thanks");
-    expect(requests[2].body.contents.map((c: any) => c.role)).toEqual(["user", "model", "user", "model", "user"]);
+    const third = requests[2].body.contents;
+    expect(third.map((c: any) => c.role)).toEqual(["user", "model", "user"]);
+    expect(third[1].parts[0].text).toBe("Two WR trades look good.");
   });
 
   it("explains a used-up free quota", async () => {

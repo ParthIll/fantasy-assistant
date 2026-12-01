@@ -41,7 +41,7 @@ describe("GroqChat", () => {
     expect(JSON.parse(toolMsg.content).count).toBeGreaterThan(0);
 
     await chat.ask("thanks");
-    expect(requests[2].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool", "assistant", "user"]);
+    expect(requests[2].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "user"]);
   });
 
   it("doesn't send Qwen-only reasoning settings to Llama", async () => {
@@ -82,5 +82,31 @@ describe("system prompt file", () => {
     expect(filled).toContain('"The Hand"');
     expect(filled).toContain("week 12");
     expect(filled).not.toMatch(/\{\{\w+\}\}/);
+  });
+});
+
+describe("shared conversation", () => {
+  it("a backup model sees what the main model said earlier", async () => {
+    const { AiError } = await import("../src/ai/errors.js");
+    const seen: any[] = [];
+    let mainUp = true;
+    const main = { name: "main", reset() {}, ask: async (t: string, h: any) => { if (!mainUp) throw new AiError("busy", 503); seen.push(["main", t, h]); return "Trade 1: Dak for Purdy"; } };
+    const backup = { name: "backup", reset() {}, ask: async (t: string, h: any) => (seen.push(["backup", t, h]), "It's close") };
+    const chat = new FallbackChat([main, backup], () => {});
+    await chat.ask("find me trades");
+    mainUp = false;
+    expect(await chat.ask("is the first one good?")).toBe("It's close");
+    expect(seen[1][2]).toEqual([
+      { role: "user", text: "find me trades" },
+      { role: "assistant", text: "Trade 1: Dak for Purdy" },
+    ]);
+  });
+  it("keeps earlier turns even after a reply that used many tools", async () => {
+    const { addTurns } = await import("../src/ai/errors.js");
+    let h: any[] = [];
+    for (let i = 0; i < 30; i++) h = addTurns(h, `q${i}`, `a${i}`);
+    expect(h.length).toBe(24);
+    expect(h[0]).toEqual({ role: "user", text: "q18" });
+    expect(h.at(-1)).toEqual({ role: "assistant", text: "a29" });
   });
 });

@@ -1,7 +1,7 @@
 // AI chat on Groq's OpenAI-compatible API, which serves open models (Qwen, Llama)
 // fast with a free tier. Tools are plain function calls; the model decides which to use.
 // Docs: https://console.groq.com/docs/tool-use/overview
-import { AiError, RETRYABLE } from "./errors.js";
+import { AiError, RETRYABLE, addTurns, type Turn } from "./errors.js";
 import type { ToolDef } from "./tools.js";
 
 const API = "https://api.groq.com/openai/v1/chat/completions";
@@ -34,7 +34,7 @@ export interface GroqOptions {
 }
 
 export class GroqChat {
-  private history: Msg[] = [];
+  private history: Turn[] = [];
   private byName: Map<string, ToolDef>;
 
   constructor(private opts: GroqOptions) {
@@ -50,22 +50,25 @@ export class GroqChat {
   }
 
   remember(user: string, reply: string) {
-    this.keep([{ role: "user", content: user }, { role: "assistant", content: reply }]);
+    this.history = addTurns(this.history, user, reply, this.opts.maxHistory);
   }
 
-  async ask(text: string): Promise<string> {
+  /** Answers one message. `shared` is the conversation so far when a FallbackChat keeps it. */
+  async ask(text: string, shared?: Turn[]): Promise<string> {
+    const past: Msg[] = (shared ?? this.history).map((t) => ({ role: t.role, content: t.text }));
     const turn: Msg[] = [{ role: "user", content: text }];
+    const done = (answer: string) => {
+      if (!shared) this.remember(text, answer);
+      return answer;
+    };
     const maxSteps = this.opts.maxSteps ?? 8;
     for (let step = 0; step < maxSteps; step++) {
-      const res = await this.call([{ role: "system", content: this.opts.system() }, ...this.history, ...turn]);
+      const res = await this.call([{ role: "system", content: this.opts.system() }, ...past, ...turn]);
       const msg = res.choices?.[0]?.message;
       if (!msg) throw new GroqError("the AI sent an empty reply", 502, JSON.stringify(res).slice(0, 300));
       const calls: ToolCall[] = msg.tool_calls ?? [];
       turn.push({ role: "assistant", content: msg.content ?? null, ...(calls.length ? { tool_calls: calls } : {}) });
-      if (!calls.length) {
-        this.keep(turn);
-        return stripThinking(msg.content ?? "");
-      }
+      if (!calls.length) return done(stripThinking(msg.content ?? ""));
       for (const c of calls) {
         const tool = this.byName.get(c.function.name);
         let result: string;
@@ -78,19 +81,7 @@ export class GroqChat {
         turn.push({ role: "tool", tool_call_id: c.id, name: c.function.name, content: result });
       }
     }
-    this.keep(turn);
-    return "That took too many steps. Try asking a narrower question.";
-  }
-
-  private keep(turn: Msg[]) {
-    this.history.push(...turn);
-    const max = this.opts.maxHistory ?? 40;
-    if (this.history.length > max) {
-      // Cut at a user message so tool calls stay paired with their results.
-      let cut = this.history.length - max;
-      while (cut < this.history.length && this.history[cut].role !== "user") cut++;
-      this.history = this.history.slice(cut);
-    }
+    return done("That took too many steps. Try asking a narrower question.");
   }
 
   private async call(messages: Msg[]): Promise<any> {
