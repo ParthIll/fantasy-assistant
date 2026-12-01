@@ -159,13 +159,17 @@ async function say(text){
   text=text.trim();if(!text||busy)return;
   busy=true;send.disabled=true;q.value='';grow();
   // Any older open card is replaced by whatever comes next.
-  for(const m of history)if(m.who==='card'&&!m.done&&!/^(yes|no)/i.test(text))m.done='Replaced';
+
   push({who:'me',text,t:Date.now()});typing(true);
   try{const r=await api('/api/chat',{text});typing(false);
     let reply=r.reply||r.error||'(no answer)';
+    // A new move replaces an older open card.
+    for(const m of history)if(m.who==='card'&&!m.done&&(!r.pending||m.p.code!==r.pending.code))m.done=/^yes/i.test(text)?'Confirmed':/^no$/i.test(text)?'Cancelled':'Replaced';
     if(r.pending)reply=reply.replace(/\\n?Reply YES [A-Z]{4}[^\\n]*$/,'').trim(); // the card has the buttons
     push({who:'bot',text:reply,t:Date.now()});
-    if(r.pending&&!/^yes/i.test(text))push({who:'card',p:r.pending,t:Date.now()});
+    // Show a card once per staged move (the AI may also stage one from a normal question).
+    const shown=history.some(m=>m.who==='card'&&m.p.code===(r.pending&&r.pending.code));
+    if(r.pending&&!shown)push({who:'card',p:r.pending,t:Date.now()});
   }catch(e){typing(false);if(e.message!=='auth')push({who:'bot',text:'I couldn\\'t reach the server. Check your connection and try again.',t:Date.now()})}
   busy=false;send.disabled=false;
 }

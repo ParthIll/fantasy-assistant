@@ -6,7 +6,7 @@
 //  * Sleeper's public API is read-only, so a confirmed move is handed off to the
 //    Sleeper app with a link (the owner taps it to finish). Nothing is auto-submitted.
 import { randomInt } from "node:crypto";
-import { GeminiError } from "../ai/gemini.js";
+import { AiError } from "../ai/errors.js";
 import { describeTx, PENDING_NOTE, formatAvailable, formatLeague, formatMatchups, formatPlayerSearch, formatStandings, formatTeam } from "../assistant/format.js";
 import type { LeagueState } from "../ai/tools.js";
 import { resolvePlayers, resolveTeam } from "../ai/tools.js";
@@ -66,6 +66,21 @@ export class Engine {
   async whoami(): Promise<{ league: string; team: string | null }> {
     const s = await this.deps.league();
     return { league: s.ctx.settings.name, team: s.myTeam?.name ?? null };
+  }
+
+  /** Plug in (or swap) the AI chat after the engine exists, since AI tools call back into the engine. */
+  setAi(ai: AiChat | null) {
+    this.deps.ai = ai;
+  }
+
+  /** Stage a pickup for the owner to confirm. Used by the AI's propose tool. */
+  proposeAddDrop(add: string[], drop: string[]): Promise<string> {
+    return this.prepareAddDrop(add, drop);
+  }
+
+  /** Stage a trade offer for the owner to confirm. Used by the AI's propose tool. */
+  proposeTrade(give: string[], get: string[], partner: string | null): Promise<string> {
+    return this.prepareTrade(give, get, partner);
   }
 
   get aiEnabled() {
@@ -156,8 +171,8 @@ export class Engine {
             return (await this.deps.ai.ask(i.text)) || "I don't have an answer for that.";
           } catch (e) {
             // AI down or out of free quota: fall back to the built-in rules.
-            const why = e instanceof GeminiError ? e.message : "the AI didn't respond";
-            console.error("AI chat failed:", e instanceof GeminiError ? `${e.status} ${e.detail.slice(0, 200)}` : e);
+            const why = e instanceof AiError ? e.message : "the AI didn't respond";
+            console.error("AI chat failed:", e instanceof AiError ? `${e.status} ${e.detail.slice(0, 200)}` : e);
             return `(AI is unavailable: ${why}. Here's my best answer without it.)\n` + (await this.answerLoosely(i.text));
           }
         }
@@ -193,7 +208,7 @@ export class Engine {
       "I'm not sure what you mean. I understand things like:",
       "\"standings\", \"my matchup\", \"waivers RB\", \"trades for WR\",",
       "\"should I trade X for Y\", \"pick up X drop Y\", or a player's name.",
-      ...(this.aiEnabled ? [] : ["Add a free Gemini key to chat about anything."]),
+      ...(this.aiEnabled ? [] : ["Add a free Groq or Gemini key to chat about anything."]),
     ].join("\n");
   }
 

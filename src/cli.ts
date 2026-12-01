@@ -4,7 +4,7 @@
 //   npm run cli -- "standings"        one message, one reply
 //
 // Reads the same environment variables as the server (see .env.example).
-// GEMINI_API_KEY is optional; without it, free-form questions get a help hint.
+// GROQ_API_KEY / GEMINI_API_KEY are optional; without them the built-in rules answer.
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { createAi } from "./ai/assistant.js";
@@ -15,14 +15,14 @@ import { MyLeague } from "./texting/league.js";
 async function main() {
   const cfg = loadConfig();
   const league = new MyLeague({ username: cfg.sleeperUsername, leagueId: cfg.sleeperLeagueId, leagueName: cfg.sleeperLeagueName });
-  const ai = createAi({ apiKey: cfg.geminiApiKey, model: cfg.geminiModel, state: () => { try { return league.current(); } catch { return null; } } });
-  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true), ai });
-
+  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true) });
+  const ai = createAi(cfg, league, engine);
+  engine.setAi(ai);
   const oneShot = process.argv.slice(2).join(" ").trim();
   if (oneShot) return console.log(await engine.handle(oneShot));
 
   const s = await league.get();
-  console.log(`Connected to ${s.ctx.settings.name} as ${s.myTeam?.name ?? cfg.sleeperUsername}. AI chat: ${ai ? "on (Gemini)" : "off"}. Ctrl+C to quit.`);
+  console.log(`Connected to ${s.ctx.settings.name} as ${s.myTeam?.name ?? cfg.sleeperUsername}. AI chat: ${ai ? ai.name : "off"}. Ctrl+C to quit.`);
   const rl = createInterface({ input: stdin, output: stdout });
   for (;;) {
     const q = (await rl.question("\nyou> ")).trim();

@@ -25,11 +25,21 @@ to finish the move in the Sleeper app with a tap or two.
 
 ## AI chat is optional
 
-Everything above runs on plain rules, no AI and no API key. If you set `GEMINI_API_KEY`
-(free tier from [Google AI Studio](https://aistudio.google.com/apikey)), free-form questions
-like "who should I start at flex?" go to Gemini, which can look up your league and run the
-trade finder. The free tier has daily request limits, and Google may use free-tier prompts to
-improve its products. Leave the key blank to keep it off.
+Everything above runs on plain rules, no AI and no API key. Add a free key and questions go to an
+AI that can call the app's tools: look up rosters, standings, matchups, free agents, transactions
+and trade values, run the trade finder, and line up pickups or trades (you still tap Confirm).
+
+Models are tried in order, and a busy or rate-limited one hands off to the next:
+1. Groq `qwen/qwen3.8-27b`, then Groq `llama-3.3-70b-versatile` (`GROQ_API_KEY`, free at [console.groq.com](https://console.groq.com/keys))
+2. Gemini (`GEMINI_API_KEY`, free at [AI Studio](https://aistudio.google.com/apikey))
+3. The built-in rules
+
+No training needed: the model gets your league through tools, not memory.
+
+### Tune the assistant
+
+Its personality and rules live in [prompts/system.md](prompts/system.md). Edit it, push, and Render
+redeploys with the new instructions. Placeholders like `{{team}}` and `{{week}}` are filled in for you.
 
 ## Run it on your computer
 
@@ -52,7 +62,7 @@ See [docs/hosting.md](docs/hosting.md). Short version: Render free web service f
 ## Settings
 
 All settings are environment variables; see [.env.example](.env.example). Secrets
-(`TWILIO_AUTH_TOKEN`, `GEMINI_API_KEY`, `APP_PASSWORD`) go in your host's secret settings or a
+(`TWILIO_AUTH_TOKEN`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `APP_PASSWORD`) go in your host's secret settings or a
 local `.env` that git ignores, never in code.
 
 ## Layout
@@ -63,7 +73,8 @@ local `.env` that git ignores, never in code.
 | `src/platform/types.ts` | Platform-neutral models so ESPN/Yahoo can plug in later |
 | `src/trade/` | Trade values (FantasyCalc), best-lineup math, trade finder and evaluator |
 | `src/texting/` | Rule-based parser, the conversation engine with YES-code confirmations, league loader |
-| `src/ai/` | Optional Gemini chat and the read-only tools it can call |
+| `src/ai/` | Optional AI chat (Groq, Gemini) with fallbacks, and the tools it can call |
+| `prompts/system.md` | The assistant's instructions, editable |
 | `src/server/` | HTTP server: Twilio webhook with signature check, web chat app, health check |
 | `src/cli.ts` | Terminal version of the text conversation |
 

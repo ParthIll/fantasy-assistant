@@ -9,6 +9,8 @@ const cfg: AppConfig = {
   port: 0,
   publicUrl: "https://example.test",
   sleeperUsername: "P1ll",
+  groqApiKey: null,
+  groqModels: [],
   geminiApiKey: null,
   twilioAccountSid: null,
   twilioAuthToken: "token123",

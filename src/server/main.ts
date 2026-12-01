@@ -128,20 +128,11 @@ export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => vo
 if (import.meta.url === `file://${process.argv[1]}`) {
   const cfg = loadConfig();
   const league = new MyLeague({ username: cfg.sleeperUsername, leagueId: cfg.sleeperLeagueId, leagueName: cfg.sleeperLeagueName });
-  const ai = createAi({
-    apiKey: cfg.geminiApiKey,
-    model: cfg.geminiModel,
-    state: () => {
-      try {
-        return league.current();
-      } catch {
-        return null;
-      }
-    },
-  });
-  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true), ai });
+  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true) });
+  const ai = createAi(cfg, league, engine);
+  engine.setAi(ai);
   createApp(cfg, engine).listen(cfg.port, () => {
-    console.log(`Fantasy assistant on port ${cfg.port}. AI chat: ${ai ? "Gemini" : "off (rules only)"}. SMS: ${cfg.twilioAuthToken ? "on" : "off"}. Web app: ${cfg.appPassword ? "on" : "off"}.`);
+    console.log(`Fantasy assistant on port ${cfg.port}. AI chat: ${ai ? ai.name : "off (rules only)"}. SMS: ${cfg.twilioAuthToken ? "on" : "off"}. Web app: ${cfg.appPassword ? "on" : "off"}.`);
   });
   // Warm the league cache so the first text is quick.
   league.get().then(

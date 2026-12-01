@@ -7,6 +7,8 @@ export interface AppConfig {
   sleeperUsername: string;
   sleeperLeagueId?: string;
   sleeperLeagueName?: string;
+  groqApiKey: string | null;
+  groqModels: string[];
   geminiApiKey: string | null;
   geminiModel?: string;
   twilioAccountSid: string | null;
@@ -34,6 +36,8 @@ export function loadConfig(): AppConfig {
     sleeperUsername: username,
     sleeperLeagueId: env("SLEEPER_LEAGUE_ID") ?? undefined,
     sleeperLeagueName: env("SLEEPER_LEAGUE_NAME") ?? undefined,
+    groqApiKey: env("GROQ_API_KEY"),
+    groqModels: (env("GROQ_MODELS") ?? "").split(",").map((m) => m.trim()).filter(Boolean),
     geminiApiKey: env("GEMINI_API_KEY"),
     geminiModel: env("GEMINI_MODEL") ?? undefined,
     twilioAccountSid: env("TWILIO_ACCOUNT_SID"),

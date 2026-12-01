@@ -1,12 +1,12 @@
 // Optional AI chat on Google's Gemini API (generateContent with function calling).
 // Only used when GEMINI_API_KEY is set; otherwise the app runs on rules alone.
 // Docs: https://ai.google.dev/gemini-api/docs/generate-content/function-calling
+import { AiError, RETRYABLE } from "./errors.js";
 import type { ToolDef } from "./tools.js";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 /** Lighter free-tier models tried when the main one is overloaded or out of quota. */
 export const FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash"];
-const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
 
 type Part = Record<string, any>;
@@ -37,6 +37,10 @@ export class GeminiChat {
 
   constructor(private opts: GeminiOptions) {
     this.byName = new Map(opts.tools.map((t) => [t.name, t]));
+  }
+
+  get name() {
+    return `Gemini ${this.model}`;
   }
 
   get model() {
@@ -150,12 +154,4 @@ export class GeminiChat {
   }
 }
 
-export class GeminiError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-    public detail = "",
-  ) {
-    super(message);
-  }
-}
+export class GeminiError extends AiError {}
