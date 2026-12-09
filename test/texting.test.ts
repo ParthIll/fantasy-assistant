@@ -23,7 +23,18 @@ describe("parser", () => {
     ["matchup", { kind: "matchups", mine: true }],
     ["scores week 3", { kind: "matchups", week: 3, mine: false }],
     ["waivers rb", { kind: "available", position: "RB" }],
-    ["who should I pick up at tight end", { kind: "available", position: "TE" }],
+    ["who should I pick up at tight end", { kind: "waiver_recs", position: "TE" }],
+    ["waivers te", { kind: "available", position: "TE" }],
+    ["pick up Jaylen Warren drop Zay Jones bid $12", { kind: "add_drop", add: ["Jaylen Warren"], drop: ["Zay Jones"], bid: 12 }],
+    ["claim Puka for Zay Jones", { kind: "add_drop", add: ["Puka"], drop: ["Zay Jones"] }],
+    ["set my lineup", { kind: "lineup", apply: true, week: null }],
+    ["lineup week 14", { kind: "lineup", apply: false, week: 14 }],
+    ["start Pacheco or Warren?", { kind: "start_sit", names: ["Pacheco", "Warren"] }],
+    ["WR rankings", { kind: "rankings", position: "WR" }],
+    ["rank tight ends week 15", { kind: "rankings", position: "TE", week: 15 }],
+    ["rankings", { kind: "standings" }],
+    ["leagues", { kind: "leagues", select: null }],
+    ["switch to yahoo", { kind: "leagues", select: "yahoo" }],
     ["roster Mike", { kind: "roster", team: "Mike" }],
     ["my team", { kind: "roster", team: "me" }],
     ["who has Bijan", { kind: "player", name: "Bijan" }],
@@ -199,7 +210,7 @@ describe("AI fallbacks", () => {
     const { e } = engine({ ai });
     (e as any).deps.league = async () => ({ ...(await (engine().e as any).deps.league()), provider: { ...(await (engine().e as any).deps.league()).provider, getLeague: async () => ({ id: "L", currentWeek: 12 }), getTransactions: async () => [] } });
     const r = await e.handle("what are my pending waivers");
-    expect(r).toContain("can't see your pending claims");
+    expect(r).toContain("can't see claims made outside this app");
     expect(asked).toEqual([]);
   });
 });

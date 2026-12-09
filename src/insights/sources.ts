@@ -224,6 +224,24 @@ export async function gsisToSleeper(f: TextFetcher = httpText, disk = true): Pro
   }, disk);
 }
 
+/** Yahoo and ESPN player ids mapped to Sleeper ids (DynastyProcess id table), so other platforms share Sleeper-keyed data. */
+export async function platformIdMaps(
+  f: TextFetcher = httpText,
+  disk = true,
+): Promise<{ yahoo: Record<string, string>; espn: Record<string, string> }> {
+  return cached("dp-platform-ids", 24 * HOUR, async () => {
+    const yahoo: Record<string, string> = {};
+    const espn: Record<string, string> = {};
+    const ok = (v: string | undefined) => !!v && v !== "NA";
+    for (const r of parseCsv(await f(ID_MAP))) {
+      if (!ok(r.sleeper_id)) continue;
+      if (ok(r.yahoo_id)) yahoo[r.yahoo_id] = r.sleeper_id;
+      if (ok(r.espn_id)) espn[r.espn_id] = r.sleeper_id;
+    }
+    return { yahoo, espn };
+  }, disk);
+}
+
 export async function nflverseStats(season: string, f: TextFetcher = httpText, disk = true): Promise<StatLine[]> {
   return cached(`nflverse-stats-${season}`, 12 * HOUR, async () => {
     const [csv, ids] = await Promise.all([f(`${NFLVERSE}/stats_player/stats_player_week_${season}.csv`), gsisToSleeper(f, disk)]);

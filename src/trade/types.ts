@@ -9,10 +9,12 @@ export interface Player {
   injury: string | null; // Sleeper injury_status, e.g. "Questionable", "Out", "IR"
   value: number; // market trade value (FantasyCalc scale, ~0 to ~11000)
   trend30Day?: number; // FantasyCalc 30-day value change
+  key?: string; // the platform's own player key (Yahoo/ESPN), for write actions
 }
 
 export interface Team {
   rosterId: number;
+  key?: string; // the platform's own team key (Yahoo team_key)
   ownerId: string | null;
   name: string; // team name or owner display name
   ownerName: string;

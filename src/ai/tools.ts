@@ -14,7 +14,8 @@ import {
 import type { Insights } from "../insights/model.js";
 import type { Team as PlatformTeam } from "../platform/types.js";
 import { insightTools } from "./insightTools.js";
-import type { SleeperProvider } from "../sleeper/provider.js";
+import type { LeagueProvider } from "../platform/types.js";
+import { adviceTools } from "./adviceTools.js";
 import { analyzeLeague, teamReport } from "../trade/analysis.js";
 import { evaluateTrade, findPlayerByName, findTeam, findTrades } from "../trade/finder.js";
 import type { LeagueContext, Player, Team, Trade } from "../trade/types.js";
@@ -28,7 +29,7 @@ export interface ToolDef {
 }
 
 export interface LeagueState {
-  provider: SleeperProvider; // later: any LeagueProvider with trending support
+  provider: LeagueProvider;
   myTeam: PlatformTeam | null;
   ctx: LeagueContext;
   myRosterId: number;
@@ -279,5 +280,6 @@ export function makeTools(state: () => LeagueState): ToolDef[] {
       },
     },
     ...insightTools(state),
+    ...adviceTools(state),
   ];
 }

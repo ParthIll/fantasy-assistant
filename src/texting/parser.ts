@@ -8,7 +8,11 @@ export type Intent =
   | { kind: "help" }
   | { kind: "reset" }
   | { kind: "refresh" }
-  | { kind: "add_drop"; add: string[]; drop: string[] }
+  | { kind: "add_drop"; add: string[]; drop: string[]; bid?: number | null }
+  | { kind: "lineup"; week: number | null; apply: boolean }
+  | { kind: "rankings"; position: string; week: number | null }
+  | { kind: "waiver_recs"; position: string | null }
+  | { kind: "leagues"; select: string | null }
   | { kind: "trade_offer"; give: string[]; get: string[]; partner: string | null }
   | { kind: "evaluate"; give: string[]; get: string[]; partner: string | null }
   | { kind: "trade_ideas"; partner: string | null; position: string | null; target: string | null }
@@ -19,7 +23,16 @@ export type Intent =
   | { kind: "available"; position: string | null }
   | { kind: "trending" }
   | { kind: "player"; name: string }
+  | { kind: "start_sit"; names: string[] }
+  | { kind: "playoffs" }
+  | { kind: "rules" }
+  | { kind: "todo" }
+  | { kind: "replace"; name: string }
+  | { kind: "bid_advice"; name: string }
+  | { kind: "do_it" }
   | { kind: "unknown"; text: string };
+
+const PLATFORMS: Record<string, string> = { yahoo: "yahoo", espn: "espn", sleeper: "sleeper" };
 
 const POS: Record<string, string> = {
   qb: "QB", qbs: "QB", quarterback: "QB", quarterbacks: "QB",
@@ -44,8 +57,27 @@ export function splitNames(chunk: string | undefined): string[] {
     .filter(Boolean);
 }
 
+const TYPOS: [RegExp, string][] = [
+  [/\bshuld\b/gi, "should"],
+  [/\bshoud\b/gi, "should"],
+  [/\bstrat\b/gi, "start"],
+  [/\bwat\b/gi, "what"],
+  [/\bwho'?s\b(?= (?:the )?best)/gi, "who is"],
+  [/\bu\b/gi, "you"],
+  [/\bppl\b/gi, "people"],
+  [/\blinuep\b/gi, "lineup"],
+  [/\bwaviers?\b/gi, "waivers"],
+];
+
+/** Fixes a few common typos and drops a leading "ok/so/hey" so the patterns below match. */
+export function tidy(raw: string): string {
+  let t = raw.trim().replace(/\s+/g, " ");
+  for (const [re, to] of TYPOS) t = t.replace(re, to);
+  return t.replace(/^(?:ok(?:ay)?|so|hey|yo|alright|sure|cool|great)[,!]?\s+(?=\S+\s+\S)/i, "");
+}
+
 export function parse(raw: string): Intent {
-  const t = raw.trim().replace(/\s+/g, " ");
+  const t = tidy(raw);
   const low = t.toLowerCase().replace(/[.!?]+$/, "");
 
   let m = low.match(/^(?:yes|y|yep|confirm|ok)(?:\s+([a-z]{4}))?$/);
@@ -55,18 +87,86 @@ export function parse(raw: string): Intent {
   if (/^(reset|new chat|start over)$/.test(low)) return { kind: "reset" };
   if (/^(refresh|reload|update)$/.test(low)) return { kind: "refresh" };
 
+  // Follow-ups to a suggestion: "do it", "ok go ahead", "make those changes"
+  if (/^(?:(?:ok(?:ay)?|yes|yeah|yep|sure)[, ]+)?(?:do it|do that|go ahead|go for it|make (?:those|the|that) (?:changes?|moves?|swaps?)|set it|lock it in|let'?s do it)$/.test(low)) return { kind: "do_it" };
+
+  // "how much FAAB should I bid on X", "what should I bid for X"
+  m = t.match(/^(?:how much (?:faab |money |\$ ?)?(?:should i |do i |to |would you )?(?:bid|spend|offer|put)|what(?:'s| is| should be)? (?:a good |my |the )?(?:faab )?bid|what should i bid)\s+(?:on|for)\s+(.+?)\??$/i);
+  if (m) return { kind: "bid_advice", name: m[1].trim() };
+
+  // "X is out, who replaces him", "who should replace X", "who do I start instead of X"
+  m = t.match(/^(.+?)\s+is\s+(?:out|hurt|injured|on (?:a )?bye|ruled out|doubtful)\b.*\bwho\b/i) ??
+    t.match(/^who (?:replaces|should replace|do i (?:start|play) (?:instead of|in place of|for)|should i (?:start|play) (?:instead of|in place of|for))\s+(.+?)\??$/i) ??
+    t.match(/^(?:replacement|replace|sub) for\s+(.+?)\??$/i);
+  if (m) return { kind: "replace", name: m[1].trim() };
+
+  // Playoffs: schedule, byes, start week (but "playoff picture/race" is standings)
+  if (/\bplayoffs?\b/.test(low) && !/\bplayoff (?:picture|race|spot|odds|chances)\b|\bmake (?:the )?playoffs\b/.test(low)) return { kind: "playoffs" };
+
+  // League rules: scoring and roster settings
+  if (
+    /\b(?:is (?:this|it|my league|our league) (?:a )?(?:full |half )?(?:ppr|standard|superflex|dynasty))\b/.test(low) ||
+    /\bhow many (?:points?|pts) (?:is|for|does|do) (?:a |an )?(?:td|touchdown|passing|rushing|receiving|reception|catch|int|interception|yard|fumble)/.test(low) ||
+    /\b(?:points? per (?:reception|catch|td|yard)|scoring (?:rules|settings|system)|how (?:is|does) scoring|what'?s the scoring)\b/.test(low) ||
+    /\bhow many (?:flex|starters|roster spots|bench spots|teams|qbs? (?:do we )?start)\b/.test(low) ||
+    /^(?:scoring|rules|league rules)$/.test(low)
+  )
+    return { kind: "rules" };
+
+  // "what should I do this week", "weekly checkup"
+  if (/^(?:what (?:should|do) i (?:do|need to do)|what'?s my (?:to ?do|plan|checklist)|anything i (?:should|need to) do|weekly (?:check ?up|to ?do)|check ?up|what needs my attention|give me the rundown)\b/.test(low)) return { kind: "todo" };
+
   // "should I trade A for B (with Team)", "is A for B fair", "rate A for B"
   m = t.match(/^(?:should i (?:trade|accept|do|take)|would you (?:trade|do|accept)|is|rate|evaluate|grade|thoughts on)\s+(.+?)\s+for\s+(.+?)(?:\s+(?:with|from|to)\s+(.+?))?(?:\s+(?:a )?(?:good|fair|worth it|ok)(?: (?:trade|deal))?)?\??$/i);
   if (m) return { kind: "evaluate", give: splitNames(m[1]), get: splitNames(m[2]), partner: m[3]?.trim() || null };
+
+  // "would Team take A for B", "would they do A for B"
+  m = t.match(/^would\s+(.+?)\s+(?:take|accept|do|go for|want)\s+(.+?)\s+for\s+(.+?)\??$/i);
+  if (m) return { kind: "evaluate", give: splitNames(m[2]), get: splitNames(m[3]), partner: /^(?:they|he|she|them|anyone)$/i.test(m[1]) ? null : m[1].trim() };
 
   // "offer A for B (to Team)", "trade A and B for C with Team", "propose A for B"
   m = t.match(/^(?:offer|trade|propose|send)\s+(.+?)\s+for\s+(.+?)(?:\s+(?:to|with)\s+(.+?))?[.!]?$/i);
   if (m && !/^(ideas|targets|partners|options)$/i.test(m[1].trim()))
     return { kind: "trade_offer", give: splitNames(m[1]), get: splitNames(m[2]), partner: m[3]?.trim() || null };
 
-  // "pick up X (and) drop Y", "add X", "claim X for Y", "grab X"
-  m = t.match(/^(?:pick ?up|add|claim|grab|get)\s+(.+?)(?:\s*,?\s+(?:and\s+)?(?:drop|for|cut|release)\s+(.+))?[.!]?$/i);
-  if (m && !/^get\s+(trade|me)/i.test(t)) return { kind: "add_drop", add: splitNames(m[1]), drop: splitNames(m[2]) };
+  // Leagues: "leagues", "switch to yahoo", "use my espn league"
+  if (/^(leagues|my leagues|which leagues?|what leagues?)$/.test(low)) return { kind: "leagues", select: null };
+  m = low.match(/^(?:switch|change|go|swap)?\s*(?:to|use|open)\s+(?:my\s+)?(yahoo|espn|sleeper)(?:\s+league)?$/);
+  if (m) return { kind: "leagues", select: PLATFORMS[m[1]] };
+
+  // Lineup: "set my lineup", "optimize lineup", "lineup week 12"
+  m = low.match(/^(?:(set|fix|update|submit)\s+(?:my\s+)?lineup(?:\s+for me)?|(?:optimi[sz]e|check)\s+(?:my\s+)?lineup|(?:my\s+)?(?:best|optimal|ideal)?\s*lineup)(?:\s+(?:for\s+)?(?:week|wk)\s*(\d{1,2}))?$/);
+  if (m) return { kind: "lineup", week: m[2] ? Number(m[2]) : null, apply: !!m[1] };
+  // "is my lineup set right", "how's my lineup look", "is my lineup optimal"
+  if (/\blineup\b/.test(low) && /\b(?:right|ok|okay|good|optimal|best|look|looking|check|correct|set|any (?:changes|moves))\b/.test(low) && !/\b(?:set|fix) (?:my |the )?lineup\b/.test(low))
+    return { kind: "lineup", week: Number(low.match(/\bweek\s*(\d{1,2})/)?.[1]) || null, apply: false };
+
+  // Start/sit: "start Pacheco or Warren", "who should I start, X or Y"
+  m = t.match(/^(?:should i |who should i |who do i |do i )?(?:start|play),?\s+(?:either\s+)?(.+?)\s+(?:or|over|vs\.?|versus)\s+(.+?)(?:,?\s+(?:this|next) week)?\??$/i) ??
+    t.match(/^(.+?)\s+(?:or|vs\.?|versus)\s+(.+?)[,.]?\s+who (?:do|should) i (?:start|play)(?: this week)?\??$/i);
+  if (m) return { kind: "start_sit", names: [...splitNames(m[1]), ...splitNames(m[2])] };
+
+  // Rankings: "WR rankings", "rankings rb", "rank TEs week 12"
+  m = low.match(/^(?:(?:week|wk)\s*(\d{1,2})\s+)?(?:rank(?:ings?|s)?\s+(.+?)|(.+?)\s+rank(?:ings?|s)?)(?:\s+(?:week|wk)\s*(\d{1,2}))?$/);
+  if (m) {
+    const position = findPosition(m[2] ?? m[3] ?? "");
+    if (position) return { kind: "rankings", position, week: m[1] ? Number(m[1]) : m[4] ? Number(m[4]) : null };
+  }
+
+  // Waiver recommendations: "who should I pick up", "waiver recs", "best pickup for me"
+  if (/^(?:waiver (?:recs?|recommendations?|advice)|who should i (?:pick ?up|add|claim)|best pick ?ups? for me|recommended (?:adds|pickups))\b/.test(low))
+    return { kind: "waiver_recs", position: findPosition(low.replace(/^who should i (pick ?up|add|claim)/, "")) };
+
+  // "pick up X (and) drop Y", "add X", "claim X for Y", "grab X"; "... bid $12"
+  let bid: number | null = null;
+  const bidM =
+    t.match(/\s*,?\s+(?:with a |for a |and )?(?:bid|faab|for)\s*\$\s*(\d{1,4})\s*(?:faab)?[.!]?$/i) ??
+    t.match(/\s*,?\s+(?:with a |and )?(?:bid|faab)\s*(\d{1,4})\s*(?:dollars|bucks|faab)?[.!]?$/i) ??
+    t.match(/\s*,?\s+\$\s*(\d{1,4})\s*(?:bid|faab)?[.!]?$/i);
+  if (bidM && /^(?:pick ?up|add|claim|grab|get)\b/i.test(t)) bid = Number(bidM[1]);
+  const tAdd = bidM && bid != null ? t.slice(0, bidM.index).trim() : t;
+  m = tAdd.match(/^(?:pick ?up|add|claim|grab|get)\s+(.+?)(?:\s*,?\s+(?:and\s+)?(?:drop|for|cut|release)\s+(.+))?[.!]?$/i);
+  if (m && !/^get\s+(trade|me)/i.test(t)) return { kind: "add_drop", add: splitNames(m[1]), drop: splitNames(m[2]), ...(bid != null ? { bid } : {}) };
 
   if (/\bdeadline\b/.test(low)) return { kind: "league" };
 
@@ -102,7 +202,6 @@ export function parse(raw: string): Intent {
 
 export type LooseIntent =
   | Intent
-  | { kind: "start_sit"; names: string[] }
   | { kind: "injuries" }
   | { kind: "my_moves" }
   | { kind: "league_moves" };

@@ -1,10 +1,13 @@
 // The conversation engine: text in, text out. Shared by SMS and the web app.
 //
 // Safety rules:
-//  * Every waiver pickup or trade becomes a pending move with a 4-letter code.
-//  * Nothing happens until the owner replies "YES <code>" within 10 minutes.
-//  * Sleeper's public API is read-only, so a confirmed move is handed off to the
-//    Sleeper app with a link (the owner taps it to finish). Nothing is auto-submitted.
+//  * Every pickup, trade offer or lineup change becomes a pending move with a 4-letter code.
+//  * Nothing happens until the owner replies "YES <code>" (or taps Confirm in the app)
+//    within 10 minutes.
+//  * Yahoo moves are submitted through Yahoo's API after that yes, and only when live
+//    moves are turned on (YAHOO_LIVE_MOVES=1); otherwise it's a dry run.
+//  * Sleeper and ESPN can't take moves from apps, so a confirmed move is handed off to
+//    their app with a link (the owner taps it to finish).
 import { randomInt } from "node:crypto";
 import { AiError } from "../ai/errors.js";
 import { describeTx, PENDING_NOTE, formatAvailable, formatLeague, formatMatchups, formatPlayerSearch, formatStandings, formatTeam } from "../assistant/format.js";
@@ -12,22 +15,53 @@ import type { LeagueState } from "../ai/tools.js";
 import { resolvePlayers, resolveTeam } from "../ai/tools.js";
 import { evaluateTrade, findPlayerByName, findTeam, findTrades } from "../trade/finder.js";
 import type { Player, Trade } from "../trade/types.js";
+import type { Move, Platform, Player as PlatformPlayer } from "../platform/types.js";
+import {
+  formatLineupPlan,
+  formatRankings,
+  formatStartSit,
+  formatWaiverRecs,
+  formatPlayoffs,
+  formatRules,
+  playoffOutlook,
+  replacement,
+  bidAdvice,
+  weeklyTodo,
+  lineupMove,
+  optimizeLineup,
+  rankings,
+  startSit,
+  waiverRecs,
+  adviceWeek,
+} from "../assistant/advice.js";
 import { nameGuess, parse, parseLoose, scoreIntents, type Intent } from "./parser.js";
 
 export const CONFIRM_TTL_MS = 10 * 60 * 1000;
 
 export interface Pending {
   code: string;
-  kind: "add_drop" | "trade";
+  kind: "add_drop" | "trade" | "lineup";
   summary: string;
   handoff: string;
   expires: number;
+  /** The exact move, for platforms that take moves through their API (Yahoo). */
+  move?: Move;
+  platform?: Platform;
 }
 
 export interface ConfirmedMove {
   at: string;
   kind: Pending["kind"];
   summary: string;
+  /** "submitted" = sent to the platform; "handoff" = the owner finishes it in the platform's app; "dry_run" = live moves off. */
+  outcome?: "submitted" | "handoff" | "dry_run" | "failed";
+  platform?: Platform;
+}
+
+/** The leagues the owner has set up, one active (see platform/league.ts LeagueHub). */
+export interface LeagueSwitcher {
+  list(): { id: Platform; label: string; active: boolean }[];
+  select(id: string): boolean;
 }
 
 export interface AiChat {
@@ -41,12 +75,13 @@ export interface AiChat {
 export type ReplySource = "ai" | "rules" | "fallback";
 
 /** Exact taps and commands the rules answer instantly even when the AI is on. */
-const QUICK = new Set(["standings", "matchup", "my matchup", "my team", "roster", "waivers", "trending", "trades", "trade ideas", "league", "help"]);
-const ALWAYS_RULES = new Set(["help", "cancel", "confirm", "reset", "refresh", "trade_offer", "add_drop"]);
+const QUICK = new Set(["standings", "matchup", "my matchup", "my team", "roster", "waivers", "trending", "trades", "trade ideas", "league", "help", "lineup", "my lineup", "leagues"]);
+const ALWAYS_RULES = new Set(["help", "cancel", "confirm", "reset", "refresh", "trade_offer", "add_drop", "leagues"]);
 
 export interface EngineDeps {
   league: () => Promise<LeagueState>;
   refresh?: () => Promise<unknown>;
+  leagues?: LeagueSwitcher | null;
   ai?: AiChat | null;
   /** Give up on the AI after this long and answer with the rules instead. */
   aiTimeoutMs?: number;
@@ -59,14 +94,18 @@ export const HELP = [
   "waivers WR / trending / player Bijan",
   "trades / trades for WR / trades with Mike",
   "should I trade Chase for Bijan",
-  "pick up Jaylen Warren drop Zay Jones",
+  "pick up Jaylen Warren drop Zay Jones (bid $12)",
   "offer Tee Higgins for Mark Andrews",
+  "lineup / set my lineup / start Pacheco or Warren",
+  "WR rankings / waiver recs / leagues / switch to yahoo",
   "I always ask for a YES code before any move.",
 ].join("\n");
 
 export class Engine {
   pending: Pending | null = null;
   readonly confirmed: ConfirmedMove[] = [];
+  /** The last thing I suggested that "do it" would stage (a lineup or a claim). Cleared by any other message. */
+  private offer: { what: string; run: () => Promise<string> } | null = null;
   private now: () => number;
 
   constructor(private deps: EngineDeps) {
@@ -107,8 +146,23 @@ export class Engine {
   }
 
   /** Stage a trade offer for the owner to confirm. Used by the AI's propose tool. */
-  proposeTrade(give: string[], get: string[], partner: string | null): Promise<string> {
-    return this.prepareTrade(give, get, partner);
+  proposeTrade(give: string[], get: string[], partner: string | null, note?: string): Promise<string> {
+    return this.prepareTrade(give, get, partner, note);
+  }
+
+  /** Stage the best lineup for the owner to confirm. Used by the AI's propose tool and the app. */
+  proposeLineup(week?: number | null): Promise<string> {
+    return this.prepareLineup(week ?? null);
+  }
+
+  /** Stage an add/drop with an optional FAAB bid (the app's waiver screen). */
+  proposeClaim(add: string[], drop: string[], bid?: number | null): Promise<string> {
+    return this.prepareAddDrop(add, drop, bid ?? null);
+  }
+
+  /** Confirm the pending move (the app's Confirm button). */
+  confirmPending(code: string): Promise<string> {
+    return this.confirm(code);
   }
 
   get aiEnabled() {
@@ -119,6 +173,14 @@ export class Engine {
   lastSource: ReplySource = "rules";
 
   async handle(text: string): Promise<string> {
+    const offer = this.offer;
+    this.offer = null;
+    // "do it" stages what I just suggested (still behind a YES code). With AI on and no
+    // suggestion of mine, the AI gets it, since it may have suggested something itself.
+    if (parse(text).kind === "do_it" && (offer || !this.deps.ai)) {
+      if (!offer) return "Do what? Ask me for a lineup check or a waiver pickup first, then say \"do it\".";
+      return offer.run().catch((e) => `Something went wrong: ${e instanceof Error ? e.message : String(e)}`);
+    }
     let intent = parse(text);
     // With AI on, anything typed in plain words goes to the AI so it can use context and explain.
     const quick = QUICK.has(text.trim().toLowerCase().replace(/[?.!]+$/, ""));
@@ -145,6 +207,49 @@ export class Engine {
       }
       case "confirm":
         return this.confirm(i.code);
+      case "leagues":
+        return this.leagues(i.select);
+      case "lineup":
+        return i.apply ? this.prepareLineup(i.week) : this.lineup(i.week);
+      case "start_sit":
+        return this.startSit(i.names);
+      case "rankings": {
+        const s = await this.deps.league();
+        if (!s.insights) return "Projections aren't loaded right now, so I can't rank players. Try again in a bit.";
+        const w = adviceWeek(s, i.week);
+        return formatRankings(i.position, rankings(s, i.position, { week: w, limit: 15 }), w);
+      }
+      case "waiver_recs": {
+        const s = await this.deps.league();
+        const recs = await waiverRecs(s, { position: i.position, limit: 5 });
+        const top = recs.find((r) => r.upgrade > 0.3);
+        if (top) this.offer = { what: "claim", run: () => this.prepareAddDrop([top.player.name], top.drop ? [top.drop.name] : [], top.bid) };
+        return formatWaiverRecs(recs) + (top ? `\nSay "do it" to line up the claim for ${top.player.name}.` : "");
+      }
+      case "playoffs": {
+        const s = await this.deps.league();
+        const o = playoffOutlook(s);
+        return o ? formatPlayoffs(o, !!s.insights) : "I couldn't find your team.";
+      }
+      case "rules":
+        return formatRules(await this.deps.league());
+      case "todo": {
+        const s = await this.deps.league();
+        const t = await weeklyTodo(s);
+        if (t.plan?.changes.some((c) => c.to !== "BN")) this.offer = { what: "lineup", run: () => this.prepareLineup(t.plan!.week) };
+        return t.text;
+      }
+      case "replace":
+        return replacement(await this.deps.league(), i.name);
+      case "bid_advice": {
+        const s = await this.deps.league();
+        const a = await bidAdvice(s, i.name);
+        const r = a.rec;
+        if (r && r.upgrade > 0.3) this.offer = { what: "claim", run: () => this.prepareAddDrop([r.player.name], r.drop ? [r.drop.name] : [], r.bid) };
+        return a.text;
+      }
+      case "do_it":
+        return "Do what? Ask me for a lineup check or a waiver pickup first, then say \"do it\".";
       case "reset":
         this.deps.ai?.reset();
         return "Fresh start.";
@@ -156,7 +261,8 @@ export class Engine {
       case "league": {
         const s = await this.deps.league();
         const dl = s.ctx.settings.tradeDeadlineWeek;
-        return formatLeague(await s.provider.getLeague()) + (dl && dl !== 99 ? `\nTrade deadline: week ${dl}` : "\nNo trade deadline");
+        const l = await s.provider.getLeague();
+        return formatLeague(l) + (dl && dl !== 99 ? `\nTrade deadline: week ${dl}${l.currentWeek > dl ? " (passed)" : ""}` : "\nNo trade deadline");
       }
       case "trending":
         return "Trending pickups:\n" + formatAvailable(await (await this.deps.league()).provider.getTrendingAvailable(8));
@@ -196,7 +302,7 @@ export class Engine {
       case "trade_offer":
         return this.prepareTrade(i.give, i.get, i.partner);
       case "add_drop":
-        return this.prepareAddDrop(i.add, i.drop);
+        return this.prepareAddDrop(i.add, i.drop, i.bid ?? null);
       case "unknown":
         if (this.deps.ai) {
           // Questions the rules answer exactly don't need the AI.
@@ -271,7 +377,11 @@ export class Engine {
     if (this.pending && this.now() <= this.pending.expires)
       lines.push(`Waiting for your OK here: ${this.pending.summary} (reply YES ${this.pending.code}).`);
     const recent = this.confirmed.slice(-3);
-    if (recent.length) lines.push("Confirmed here, to finish in Sleeper:", ...recent.map((m) => `  ${m.summary}`));
+    if (recent.length)
+      lines.push(
+        "Confirmed here:",
+        ...recent.map((m) => `  ${m.summary}${m.outcome === "submitted" ? " (sent)" : m.outcome === "dry_run" ? " (dry run, not sent)" : m.outcome === "failed" ? " (failed)" : " (finish in the app)"}`),
+      );
     lines.push(PENDING_NOTE);
     if (s.myTeam) {
       const week = (await s.provider.getLeague()).currentWeek;
@@ -295,6 +405,7 @@ export class Engine {
   private async startSit(names: string[] = []): Promise<string> {
     const s = await this.deps.league();
     if (!s.myTeam) return "I couldn't find your team.";
+    if (names.length >= 2 && s.insights) return formatStartSit(startSit(s, names));
     if (names.length === 2) {
       const found = names.map((n) => findPlayerByName(s.ctx, n)[0]?.player);
       if (found[0] && found[1] && found[0].id !== found[1].id) {
@@ -302,18 +413,46 @@ export class Engine {
         const tag = (p: Player) => (p.injury ? `, ${p.injury}` : "");
         return [
           `${a.name} (${a.position}${tag(a)}) is valued higher than ${b.name} (${b.position}${tag(b)}): ${a.value} vs ${b.value}.`,
-          "That's rest-of-season trade value, not this week's projection, so check matchups and injury news too.",
+          "Projections aren't loaded right now, so that's rest-of-season trade value, not this week's matchup.",
         ].join("\n");
       }
     }
+    if (s.insights) return this.lineup(null);
     const flag = (p: { injuryStatus: string | null }) => (p.injuryStatus ? ` (${p.injuryStatus})` : "");
     const hurt = s.myTeam.starters.filter((p) => p.injuryStatus);
     return [
-      "I don't have weekly projections, so I can't call start/sit for sure. Here's your lineup:",
+      "Projections aren't loaded right now, so I can't call start/sit for sure. Here's your lineup:",
       ...s.myTeam.starters.map((p) => `  ${p.position} ${p.name}${flag(p)}`),
       hurt.length ? `Watch: ${hurt.map((p) => p.name).join(", ")} ${hurt.length > 1 ? "have" : "has"} an injury tag.` : "No injury tags among your starters.",
       "Bench: " + (s.myTeam.bench.map((p) => `${p.name}${flag(p)}`).join(", ") || "none"),
     ].join("\n");
+  }
+
+  private async lineup(week: number | null): Promise<string> {
+    const s = await this.deps.league();
+    const plan = optimizeLineup(s, week);
+    if (!plan) return this.startSitNoProjections(s);
+    const canSet = !!s.provider.capabilities?.writes;
+    if (plan.changes.length) this.offer = { what: "lineup", run: () => this.prepareLineup(plan.week) };
+    return formatLineupPlan(plan) + (plan.changes.length ? `\nSay "do it" (or "set my lineup") and I'll ${canSet ? "make those moves" : "line them up for you"} after you confirm.` : "");
+  }
+
+  private startSitNoProjections(s: LeagueState): string {
+    if (!s.myTeam) return "I couldn't find your team.";
+    return "Projections aren't loaded right now, so I can't set your lineup. Your starters: " + s.myTeam.starters.map((p) => p.name).join(", ");
+  }
+
+  private async leagues(select: string | null): Promise<string> {
+    const hub = this.deps.leagues;
+    if (!hub) return "Only one league is set up. Add Yahoo or ESPN in the settings to switch between leagues.";
+    if (select) {
+      if (!hub.select(select)) return `${select} isn't set up yet. Set up: ${hub.list().map((l) => l.label).join(", ")}.`;
+      this.pending = null; // a move staged on the other league must not be confirmed here
+      this.deps.ai?.reset();
+      const s = await this.deps.league();
+      return `Switched to ${s.ctx.settings.name}${s.myTeam ? `, team ${s.myTeam.name}` : ""}.`;
+    }
+    return "Your leagues:\n" + hub.list().map((l) => `${l.active ? "* " : "  "}${l.label}`).join("\n") + '\nText "switch to yahoo" (or espn, sleeper) to change.';
   }
 
   private async injuries(): Promise<string> {
@@ -372,15 +511,25 @@ export class Engine {
     return `${tradeLine(t)}\n${verdict}`;
   }
 
-  private async prepareTrade(give: string[], get: string[], partnerName: string | null): Promise<string> {
+  private async prepareTrade(give: string[], get: string[], partnerName: string | null, note?: string): Promise<string> {
     const res = await this.resolveTrade(give, get, partnerName);
     if (typeof res === "string") return res;
+    const s = await this.deps.league();
     const t = evaluateTrade(res.ctx, res.myRosterId, res.partnerId, res.give, res.get);
     const summary = `Offer ${names(res.give)} to ${t.partnerName} for ${names(res.get)}`;
+    const move: Move = {
+      kind: "trade",
+      partnerTeamId: String(res.partnerId),
+      partnerName: t.partnerName,
+      give: res.give.map(toPlatformPlayer),
+      get: res.get.map(toPlatformPlayer),
+      ...(note ? { note } : {}),
+    };
+    const p = platformOf(s);
     const handoff =
-      `Sleeper doesn't let apps send trades, so finish it in Sleeper: open ${t.partnerName}'s team, tap Trade, ` +
-      `and pick ${names(res.give)} for ${names(res.get)}. ${leagueLink(res.ctx.settings.leagueId)}`;
-    return this.stage("trade", summary, handoff, `You ${signed(t.myGain)}, them ${signed(t.theirGain)}.`);
+      `${PLATFORM_NAME[p]} doesn't let apps send trades, so finish it there: open ${t.partnerName}'s team, tap Trade, ` +
+      `and pick ${names(res.give)} for ${names(res.get)}. ${urlOf(s, res.ctx.settings.leagueId)}`;
+    return this.stage("trade", summary, handoff, `You ${signed(t.myGain)}, them ${signed(t.theirGain)}.`, move, p);
   }
 
   private async resolveTrade(give: string[], get: string[], partnerName: string | null) {
@@ -407,10 +556,10 @@ export class Engine {
 
   // ---------- waivers ----------
 
-  private async prepareAddDrop(add: string[], drop: string[]): Promise<string> {
+  private async prepareAddDrop(add: string[], drop: string[], bid: number | null = null): Promise<string> {
     const s = await this.deps.league();
     if (!s.myTeam) return "I couldn't find your team in this league.";
-    const adds = [];
+    const adds: PlatformPlayer[] = [];
     for (const n of add) {
       const hit = (await s.provider.findPlayers(n, 3))[0];
       if (!hit) return `I couldn't find a player named ${n}.`;
@@ -419,10 +568,11 @@ export class Engine {
           ? `${hit.name} is already on your team.`
           : `${hit.name} is on ${hit.ownedBy.teamName}. Text "offer ... for ${hit.name}" to trade for him.`;
       }
-      adds.push(hit);
+      const { ownedBy: _o, ...player } = hit;
+      adds.push(player);
     }
     const myPlayers = [...s.myTeam.starters, ...s.myTeam.bench, ...s.myTeam.reserve, ...s.myTeam.taxi];
-    const drops = [];
+    const drops: PlatformPlayer[] = [];
     for (const n of drop) {
       const q = n.toLowerCase();
       const hit = myPlayers.find((p) => p.name.toLowerCase() === q) ?? myPlayers.find((p) => p.name.toLowerCase().includes(q));
@@ -430,38 +580,95 @@ export class Engine {
       drops.push(hit);
     }
     if (!adds.length) return "Who do you want to pick up?";
-    const summary = `Add ${adds.map((p) => p.name).join(", ")}${drops.length ? `, drop ${drops.map((p) => p.name).join(", ")}` : ""}`;
+    const faab = s.myTeam.faabRemaining;
+    if (bid != null && faab != null && bid > faab) return `You only have $${faab} of FAAB left.`;
+    const summary =
+      `Add ${adds.map((p) => p.name).join(", ")}${drops.length ? `, drop ${drops.map((p) => p.name).join(", ")}` : ""}` +
+      (bid != null ? ` with a $${bid} bid` : "");
+    const p = platformOf(s);
     const league = await s.provider.getLeague();
     const handoff =
-      `Sleeper doesn't let apps make claims, so finish it in Sleeper: Players tab, search ${adds[0].name}, ` +
-      `tap +${drops.length ? `, then drop ${drops[0].name}` : ""}. ${leagueLink(league.id)}`;
-    return this.stage("add_drop", summary, handoff);
+      `${PLATFORM_NAME[p]} doesn't let apps make claims, so finish it there: search ${adds[0].name}, ` +
+      `tap add${drops.length ? `, then drop ${drops[0].name}` : ""}${bid != null ? `, and bid $${bid}` : ""}. ${urlOf(s, league.id)}`;
+    const move: Move = { kind: "add_drop", add: adds, drop: drops, ...(bid != null ? { faabBid: bid } : {}) };
+    return this.stage("add_drop", summary, handoff, "", move, p);
+  }
+
+  // ---------- lineup ----------
+
+  private async prepareLineup(week: number | null): Promise<string> {
+    const s = await this.deps.league();
+    const plan = optimizeLineup(s, week);
+    if (!plan) return this.startSitNoProjections(s);
+    const move = lineupMove(plan);
+    if (!move) return formatLineupPlan(plan);
+    const ins = plan.changes.filter((c) => c.to !== "BN");
+    const summary = `Set week ${plan.week} lineup: start ${ins.map((c) => `${c.player.name} at ${c.to}`).join(", ")}`;
+    const p = platformOf(s);
+    const handoff = `${PLATFORM_NAME[p]} doesn't let apps set lineups, so make the swaps there. ${urlOf(s, s.ctx.settings.leagueId)}`;
+    return this.stage("lineup", summary, handoff, `+${(plan.best - plan.current).toFixed(1)} projected pts.`, move, p);
   }
 
   // ---------- confirm flow ----------
 
-  private stage(kind: Pending["kind"], summary: string, handoff: string, note = ""): string {
+  private stage(kind: Pending["kind"], summary: string, handoff: string, note = "", move?: Move, platform?: Platform): string {
     const A = "ABCDEFGHJKLMNPQRSTUVWXYZ"; // no I or O, they look like 1 and 0
     const code = Array.from({ length: 4 }, () => A[randomInt(A.length)]).join("");
-    this.pending = { code, kind, summary, handoff, expires: this.now() + CONFIRM_TTL_MS };
+    this.pending = {
+      code,
+      kind,
+      summary,
+      handoff,
+      expires: this.now() + CONFIRM_TTL_MS,
+      ...(move ? { move } : {}),
+      ...(platform ? { platform } : {}),
+    };
     return `${summary}.${note ? " " + note : ""}\nReply YES ${code} to confirm, or NO to cancel.`;
   }
 
-  private confirm(code: string | null): string {
+  private async confirm(code: string | null): Promise<string> {
     const p = this.pending;
     if (!p) return "There's nothing waiting for a yes.";
     if (this.now() > p.expires) {
       this.pending = null;
       return "That request expired. Send it again if you still want it.";
     }
-    if (code !== p.code) return `To confirm, reply YES ${p.code}. The code guards against accidental yeses.`;
+    if (code?.toUpperCase() !== p.code) return `To confirm, reply YES ${p.code}. The code guards against accidental yeses.`;
     this.pending = null;
-    this.confirmed.push({ at: new Date(this.now()).toISOString(), kind: p.kind, summary: p.summary });
+    const at = new Date(this.now()).toISOString();
+    const s = await this.deps.league();
+    // Only send a move to the platform it was staged on.
+    const prov = s.provider;
+    if (p.move && prov.capabilities?.writes && prov.execute && (!p.platform || p.platform === prov.platform)) {
+      try {
+        const r = await prov.execute(p.move);
+        const dry = !r.ok && /dry run/i.test(r.message);
+        this.confirmed.push({ at, kind: p.kind, summary: p.summary, outcome: r.ok ? "submitted" : dry ? "dry_run" : "failed", platform: p.platform });
+        return r.ok ? `Done: ${p.summary}. ${r.message}` : `${p.summary}: ${r.message}`;
+      } catch (e) {
+        this.confirmed.push({ at, kind: p.kind, summary: p.summary, outcome: "failed", platform: p.platform });
+        return `${PLATFORM_NAME[p.platform ?? "yahoo"]} didn't take it: ${e instanceof Error ? e.message : e}. Nothing changed.`;
+      }
+    }
+    this.confirmed.push({ at, kind: p.kind, summary: p.summary, outcome: "handoff", platform: p.platform });
     return `Confirmed: ${p.summary}. ${p.handoff}`;
   }
 }
 
-const names = (ps: Player[]) => ps.map((p) => p.name).join(" + ");
+const PLATFORM_NAME: Record<Platform, string> = { sleeper: "Sleeper", yahoo: "Yahoo", espn: "ESPN" };
+const platformOf = (s: LeagueState): Platform => s.provider.platform ?? "sleeper";
+const urlOf = (s: LeagueState, id: string) => (typeof s.provider.leagueUrl === "function" ? s.provider.leagueUrl() : leagueLink(id));
+const toPlatformPlayer = (p: Player): PlatformPlayer => ({
+  id: p.id,
+  name: p.name,
+  position: p.position,
+  team: p.nflTeam,
+  injuryStatus: p.injury,
+  age: p.age,
+  ...(p.key ? { key: p.key } : {}),
+});
+
+const names = (ps: Player[]) => ps.map((p) => `${p.name} (${p.position})`).join(" + ");
 const signed = (n: number) => `${n >= 0 ? "+" : ""}${Math.round(n)}`;
 const leagueLink = (id: string) => `https://sleeper.com/leagues/${id}`;
 

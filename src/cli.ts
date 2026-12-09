@@ -10,19 +10,19 @@ import { stdin, stdout } from "node:process";
 import { createAi } from "./ai/assistant.js";
 import { loadConfig } from "./config.js";
 import { Engine } from "./texting/engine.js";
-import { MyLeague } from "./texting/league.js";
+import { buildLeagues } from "./platform/setup.js";
 
 async function main() {
   const cfg = loadConfig();
-  const league = new MyLeague({ username: cfg.sleeperUsername, leagueId: cfg.sleeperLeagueId, leagueName: cfg.sleeperLeagueName });
-  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true) });
+  const league = buildLeagues(cfg).hub;
+  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true), leagues: league });
   const ai = createAi(cfg, league, engine);
   engine.setAi(ai);
   const oneShot = process.argv.slice(2).join(" ").trim();
   if (oneShot) return console.log(await engine.handle(oneShot));
 
   const s = await league.get();
-  console.log(`Connected to ${s.ctx.settings.name} as ${s.myTeam?.name ?? cfg.sleeperUsername}. AI chat: ${ai ? ai.name : "off"}. Ctrl+C to quit.`);
+  console.log(`Connected to ${s.ctx.settings.name} as ${s.myTeam?.name ?? "?"}. AI chat: ${ai ? ai.name : "off"}. Ctrl+C to quit.`);
   const rl = createInterface({ input: stdin, output: stdout });
   for (;;) {
     const q = (await rl.question("\nyou> ")).trim();

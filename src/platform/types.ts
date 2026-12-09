@@ -1,6 +1,11 @@
-// Platform-neutral models. Sleeper is the first provider; ESPN and Yahoo
-// providers should implement the same LeagueProvider interface so the
-// assistant, trade finder and texting layers never touch platform JSON.
+// Platform-neutral models. Sleeper, Yahoo and ESPN providers all implement the same
+// LeagueProvider interface so the assistant, trade finder and texting layers never
+// touch platform JSON.
+//
+// Player ids: every provider reports players by their SLEEPER player id when it can
+// map them (Yahoo and ESPN ids are mapped with the DynastyProcess id table), because
+// trade values and projections are keyed by Sleeper ids. The platform's own id lives
+// in `key`, which is what write actions (Yahoo) send back to the platform.
 
 export type Platform = "sleeper" | "espn" | "yahoo";
 
@@ -11,10 +16,18 @@ export interface Player {
   team: string | null; // NFL team abbreviation, null for free agents
   injuryStatus: string | null;
   age: number | null;
+  /** The platform's own player key (Yahoo "nfl.p.12345", ESPN "4241389"). Absent on Sleeper. */
+  key?: string;
+  /** Lineup slot the player sits in right now (QB, RB, WR, TE, FLEX, SUPER_FLEX, K, DEF, BN, IR). */
+  slot?: string;
+  /** Slots the platform lets this player fill, in Sleeper slot names. */
+  eligibleSlots?: string[];
 }
 
 export interface Team {
-  id: string; // platform roster/team id, as a string
+  id: string; // platform roster/team id, as a string (a number for every platform)
+  /** The platform's own team key (Yahoo "nfl.l.123.t.4"). Absent on Sleeper and ESPN. */
+  key?: string;
   name: string; // team name if set, else owner display name
   ownerName: string;
   ownerId: string | null;
@@ -89,8 +102,27 @@ export interface Transaction {
   bid: number | null;
 }
 
+/** A move the user confirmed in the app. Players carry their platform keys. */
+export type Move =
+  | { kind: "add_drop"; add: Player[]; drop: Player[]; faabBid?: number | null }
+  | { kind: "trade"; partnerTeamId: string; partnerName: string; give: Player[]; get: Player[]; note?: string }
+  | { kind: "lineup"; week: number; changes: { player: Player; from: string; to: string }[] };
+
+export interface MoveResult {
+  /** true when the platform accepted the move. */
+  ok: boolean;
+  /** What happened, for the user ("Claim submitted for Jaylen Warren"). */
+  message: string;
+}
+
+export interface ProviderCapabilities {
+  /** Can submit add/drop, trades and lineup changes through an API (Yahoo). */
+  writes: boolean;
+}
+
 export interface LeagueProvider {
   readonly platform: Platform;
+  readonly capabilities: ProviderCapabilities;
   getLeague(): Promise<LeagueInfo>;
   getTeams(): Promise<Team[]>;
   getStandings(): Promise<Standing[]>;
@@ -104,4 +136,14 @@ export interface LeagueProvider {
   findPlayers(query: string, limit?: number): Promise<PlayerSearchResult[]>;
   /** Match a team by team name or owner name, case-insensitive, partial ok. */
   findTeam(query: string): Promise<Team | null>;
+  /** Processed moves (complete or failed) for these weeks, newest first. */
+  getTransactions(weeks: number[]): Promise<Transaction[]>;
+  /** Free agents most added across the platform right now (empty if the platform doesn't say). */
+  getTrendingAvailable(limit?: number): Promise<AvailablePlayer[]>;
+  /** Drop cached data so the next call refetches. */
+  refresh(): void;
+  /** Web page for the league in the platform's own site or app. */
+  leagueUrl(): string;
+  /** Submit a confirmed move. Only on providers with capabilities.writes. */
+  execute?(move: Move): Promise<MoveResult>;
 }
