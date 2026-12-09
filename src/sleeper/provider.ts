@@ -64,6 +64,8 @@ export function normName(s: string): string {
 
 export class SleeperProvider implements LeagueProvider {
   readonly platform = "sleeper" as const;
+  /** Sleeper's public API is read-only: confirmed moves are finished in the Sleeper app. */
+  readonly capabilities = { writes: false };
   private cache = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -74,6 +76,10 @@ export class SleeperProvider implements LeagueProvider {
   /** Clears cached league data so the next call refetches (e.g. after a waiver run). */
   refresh(): void {
     this.cache.clear();
+  }
+
+  leagueUrl(): string {
+    return `https://sleeper.com/leagues/${this.leagueId}`;
   }
 
   private memo<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -156,6 +162,11 @@ export class SleeperProvider implements LeagueProvider {
       const bench = (r.players ?? []).filter((id) => !notBench.has(id));
       const s = r.settings;
       const n = names.get(r.roster_id)!;
+      // Sleeper lists starters in roster_positions order, so the slot is the matching starting slot.
+      const startSlots = league.roster_positions.filter((p) => !["BN", "IR", "TAXI"].includes(p));
+      const slotOf = new Map<string, string>();
+      (r.starters ?? []).forEach((id, i) => id && id !== "0" && slotOf.set(id, startSlots[i] ?? "FLEX"));
+      const withSlot = (id: string, slot: string) => ({ ...toPlayer(id, players[id]), slot });
       return {
         id: String(r.roster_id),
         name: n.name,
@@ -166,10 +177,10 @@ export class SleeperProvider implements LeagueProvider {
         ties: s.ties ?? 0,
         pointsFor: points(s.fpts, s.fpts_decimal),
         pointsAgainst: points(s.fpts_against, s.fpts_against_decimal),
-        starters: starters.map((id) => toPlayer(id, players[id])),
-        bench: bench.map((id) => toPlayer(id, players[id])),
-        reserve: reserve.map((id) => toPlayer(id, players[id])),
-        taxi: taxi.map((id) => toPlayer(id, players[id])),
+        starters: starters.map((id) => withSlot(id, slotOf.get(id) ?? "FLEX")),
+        bench: bench.map((id) => withSlot(id, "BN")),
+        reserve: reserve.map((id) => withSlot(id, "IR")),
+        taxi: taxi.map((id) => withSlot(id, "TAXI")),
         waiverPosition: s.waiver_position ?? null,
         faabRemaining: budget === null ? null : budget - (s.waiver_budget_used ?? 0),
       };
@@ -277,7 +288,6 @@ export class SleeperProvider implements LeagueProvider {
     return pool.slice(0, opts.limit ?? 15);
   }
 
-  /** Unrostered players that are trending up across Sleeper right now. */
   /** Processed transactions (complete or failed) for these weeks, newest first. */
   async getTransactions(weeks: number[]): Promise<Transaction[]> {
     const [players, names, lists] = await Promise.all([
@@ -297,6 +307,7 @@ export class SleeperProvider implements LeagueProvider {
     return out.sort((a, b) => b.at - a.at);
   }
 
+  /** Unrostered players that are trending up across Sleeper right now. */
   async getTrendingAvailable(limit = 10): Promise<AvailablePlayer[]> {
     const avail = await this.getAvailablePlayers({ limit: 100000 });
     return avail
@@ -360,7 +371,7 @@ export function isLongTermOut(status: string | null): boolean {
 }
 
 /** Expand a flex slot like "FLEX" or "SUPER_FLEX" to the positions it accepts. */
-function expandSlot(slot: string): string[] {
+export function expandSlot(slot: string): string[] {
   switch (slot) {
     case "FLEX":
       return ["RB", "WR", "TE"];

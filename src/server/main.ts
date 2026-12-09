@@ -1,4 +1,5 @@
-// HTTP server: Twilio SMS webhook (POST /sms), the web chat app (GET /), and a health check.
+// HTTP server: Twilio SMS webhook (POST /sms), the web chat app (GET /), the JSON API
+// for the iOS app (/api/*, see api.ts), Yahoo sign-in, and a health check.
 //
 // Security:
 //  * /sms only accepts requests signed by Twilio (X-Twilio-Signature) and only
@@ -9,7 +10,9 @@ import { timingSafeEqual } from "node:crypto";
 import { createAi } from "../ai/assistant.js";
 import { loadConfig, normPhone, type AppConfig } from "../config.js";
 import { Engine } from "../texting/engine.js";
-import { MyLeague } from "../texting/league.js";
+import type { LeagueState } from "../ai/tools.js";
+import { buildLeagues, type Leagues } from "../platform/setup.js";
+import { apiRoutes, HttpError } from "./api.js";
 import { clipForSms, sendSms, twiml, validTwilioSignature } from "./twilio.js";
 import { ICON_SVG, MANIFEST, WEB_APP_HTML } from "./webapp.js";
 
@@ -41,7 +44,45 @@ const sameSecret = (a: string, b: string) => {
 const pendingJson = (e: Engine) =>
   e.pending ? { code: e.pending.code, kind: e.pending.kind, summary: e.pending.summary, expiresAt: e.pending.expires } : null;
 
-export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => void = console.log) {
+export interface AppExtras {
+  league?: () => Promise<LeagueState>;
+  leagues?: Leagues | null;
+  fetchImpl?: typeof fetch;
+}
+
+export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => void = console.log, extras: AppExtras = {}) {
+  const api = apiRoutes({
+    engine,
+    league: extras.league ?? (() => Promise.reject(new HttpError(503, "League not loaded."))),
+    hub: extras.leagues?.hub ?? null,
+    yahoo: extras.leagues?.yahoo ?? null,
+    publicUrl: cfg.publicUrl,
+    fetchImpl: extras.fetchImpl,
+  });
+
+  async function handleApi(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams): Promise<boolean> {
+    const route = api.routes[`${req.method} ${path}`];
+    if (!route) return false;
+    if (!cfg.appPassword) return send(res, 404, "application/json", JSON.stringify({ error: "App is off. Set APP_PASSWORD." })), true;
+    if (!authed(req)) return send(res, 401, "application/json", JSON.stringify({ error: "Wrong password." })), true;
+    let body: unknown = null;
+    if (req.method === "POST") {
+      const raw = await readBody(req);
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        return send(res, 400, "application/json", JSON.stringify({ error: "Bad JSON." })), true;
+      }
+    }
+    try {
+      send(res, 200, "application/json", JSON.stringify(await route(query, body)));
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) log(`api ${path}: ${e instanceof Error ? e.message : e}`);
+      send(res, status, "application/json", JSON.stringify({ error: e instanceof Error ? e.message : "error" }));
+    }
+    return true;
+  }
   async function handleSms(req: IncomingMessage, res: ServerResponse) {
     const params = Object.fromEntries(new URLSearchParams(await readBody(req)));
     if (cfg.twilioAuthToken && cfg.publicUrl) {
@@ -108,8 +149,15 @@ export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => vo
   }
 
   return createServer(async (req, res) => {
-    const path = (req.url ?? "/").split("?")[0];
+    const [path, qs = ""] = (req.url ?? "/").split("?");
+    const query = new URLSearchParams(qs);
     try {
+      if (req.method === "OPTIONS" && path.startsWith("/api/")) {
+        res.writeHead(204, { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type", "access-control-allow-methods": "GET, POST" });
+        return res.end();
+      }
+      if (req.method === "GET" && path === "/auth/yahoo/callback") return await api.yahooCallback(query, res);
+      if (path.startsWith("/api/") && (await handleApi(req, res, path, query))) return;
       if (req.method === "POST" && path === "/sms") return await handleSms(req, res);
       if (req.method === "POST" && path === "/api/chat") return await handleChat(req, res);
       if (req.method === "GET" && path === "/api/status") return await handleStatus(req, res);
@@ -129,12 +177,15 @@ export function createApp(cfg: AppConfig, engine: Engine, log: (m: string) => vo
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const cfg = loadConfig();
-  const league = new MyLeague({ username: cfg.sleeperUsername, leagueId: cfg.sleeperLeagueId, leagueName: cfg.sleeperLeagueName });
-  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true) });
+  const leagues = buildLeagues(cfg);
+  const league = leagues.hub;
+  const engine = new Engine({ league: () => league.get(), refresh: () => league.get(true), leagues: league });
   const ai = createAi(cfg, league, engine);
   engine.setAi(ai);
-  createApp(cfg, engine).listen(cfg.port, () => {
-    console.log(`Fantasy assistant on port ${cfg.port}. AI chat: ${ai ? ai.name : "off (rules only)"}. SMS: ${cfg.twilioAuthToken ? "on" : "off"}. Web app: ${cfg.appPassword ? "on" : "off"}.`);
+  createApp(cfg, engine, console.log, { league: () => league.get(), leagues }).listen(cfg.port, () => {
+    console.log(
+      `Fantasy assistant on port ${cfg.port}. Leagues: ${league.list().map((l) => l.label).join(", ")}. AI chat: ${ai ? ai.name : "off (rules only)"}. SMS: ${cfg.twilioAuthToken ? "on" : "off"}. App: ${cfg.appPassword ? "on" : "off"}.`,
+    );
   });
   // Warm the league cache so the first text is quick.
   league.get().then(

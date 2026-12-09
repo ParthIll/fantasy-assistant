@@ -62,6 +62,8 @@ export function formatMatchups(ms: Matchup[], detail = false): string {
     );
     if (detail) {
       for (const side of [m.home, m.away]) {
+        // Yahoo and ESPN scoreboards don't list each starter's points; skip the empty header.
+        if (!side.starters.length) continue;
         out.push(`  ${side.teamName}:`);
         for (const s of side.starters)
           out.push(`    ${pl(s.player)} ${s.points === null ? "-" : s.points.toFixed(2)}`);
@@ -89,7 +91,7 @@ export function formatPlayerSearch(ps: PlayerSearchResult[]): string {
 }
 
 export const PENDING_NOTE =
-  "Sleeper keeps waiver claims private until they process, so I can't see your pending claims. Check them in the Sleeper app: your league > Players > Waivers.";
+  "Waiver claims stay private until they process, so I can't see claims made outside this app. Check them in your league's app under Waivers.";
 
 export function describeTx(t: Transaction, myTeamId?: string): string {
   const day = new Date(t.at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
