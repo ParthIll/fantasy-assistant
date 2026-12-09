@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "Fantasy Assistant",
+    "slug": "fantasy-assistant",
+    "version": "0.1.0",
+    "scheme": "fantasyassistant",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.example.fantasyassistant",
+      "config": { "usesNonExemptEncryption": false }
+    },
+    "plugins": ["expo-router", "expo-secure-store", "expo-web-browser"],
+    "experiments": { "typedRoutes": false }
+  }
+}

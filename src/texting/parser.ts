@@ -94,6 +94,10 @@ export function parse(raw: string): Intent {
   m = t.match(/^(?:how much (?:faab |money |\$ ?)?(?:should i |do i |to |would you )?(?:bid|spend|offer|put)|what(?:'s| is| should be)? (?:a good |my |the )?(?:faab )?bid|what should i bid)\s+(?:on|for)\s+(.+?)\??$/i);
   if (m) return { kind: "bid_advice", name: m[1].trim() };
 
+  // "is X worth a claim", "is X worth picking up"
+  m = t.match(/^(?:is|would)\s+(.+?)\s+(?:be\s+)?worth\s+(?:a |an )?(?:claim|pick ?up|add|bid|roster spot|grabbing|picking up|adding|claiming|it)\b.*$/i);
+  if (m && !/^(?:it|this|that)$/i.test(m[1].trim())) return { kind: "bid_advice", name: m[1].trim() };
+
   // "X is out, who replaces him", "who should replace X", "who do I start instead of X"
   m = t.match(/^(.+?)\s+is\s+(?:out|hurt|injured|on (?:a )?bye|ruled out|doubtful)\b.*\bwho\b/i) ??
     t.match(/^who (?:replaces|should replace|do i (?:start|play) (?:instead of|in place of|for)|should i (?:start|play) (?:instead of|in place of|for))\s+(.+?)\??$/i) ??
@@ -101,6 +105,7 @@ export function parse(raw: string): Intent {
   if (m) return { kind: "replace", name: m[1].trim() };
 
   // Playoffs: schedule, byes, start week (but "playoff picture/race" is standings)
+  if (/\b(?:best|easiest|toughest|hardest|worst) schedules?\b|\bschedule\b.*\bweeks? 1[4-8]\b|\bweeks? 1[4-8]\s*(?:-|to|through|and)\s*1[5-8]\b/.test(low)) return { kind: "playoffs" };
   if (/\bplayoffs?\b/.test(low) && !/\bplayoff (?:picture|race|spot|odds|chances)\b|\bmake (?:the )?playoffs\b/.test(low)) return { kind: "playoffs" };
 
   // League rules: scoring and roster settings
@@ -109,7 +114,8 @@ export function parse(raw: string): Intent {
     /\bhow many (?:points?|pts) (?:is|for|does|do) (?:a |an )?(?:td|touchdown|passing|rushing|receiving|reception|catch|int|interception|yard|fumble)/.test(low) ||
     /\b(?:points? per (?:reception|catch|td|yard)|scoring (?:rules|settings|system)|how (?:is|does) scoring|what'?s the scoring)\b/.test(low) ||
     /\bhow many (?:flex|starters|roster spots|bench spots|teams|qbs? (?:do we )?start)\b/.test(low) ||
-    /^(?:scoring|rules|league rules)$/.test(low)
+    /^(?:scoring|rules|league rules)$/.test(low) ||
+    /\bwhat(?:'s| is| are) (?:a |an )?(?:reception|catch|td|touchdown|passing td|rushing td|interception|int|fumble|yard)s? worth\b/.test(low)
   )
     return { kind: "rules" };
 
@@ -119,6 +125,10 @@ export function parse(raw: string): Intent {
   // "should I trade A for B (with Team)", "is A for B fair", "rate A for B"
   m = t.match(/^(?:should i (?:trade|accept|do|take)|would you (?:trade|do|accept)|is|rate|evaluate|grade|thoughts on)\s+(.+?)\s+for\s+(.+?)(?:\s+(?:with|from|to)\s+(.+?))?(?:\s+(?:a )?(?:good|fair|worth it|ok)(?: (?:trade|deal))?)?\??$/i);
   if (m) return { kind: "evaluate", give: splitNames(m[1]), get: splitNames(m[2]), partner: m[3]?.trim() || null };
+
+  // "A for B, yes or no?", "A for B fair?", "A for B good deal?"
+  m = t.match(/^(.+?)\s+for\s+(.+?)[,?]?\s+(?:yes or no|y or n|good (?:trade|deal)|fair|worth it|thoughts|smash or pass)\??$/i);
+  if (m && !/^(?:trade|offer|propose|send|pick ?up|add|claim|grab)\b/i.test(m[1])) return { kind: "evaluate", give: splitNames(m[1]), get: splitNames(m[2]), partner: null };
 
   // "would Team take A for B", "would they do A for B"
   m = t.match(/^would\s+(.+?)\s+(?:take|accept|do|go for|want)\s+(.+?)\s+for\s+(.+?)\??$/i);
@@ -137,6 +147,10 @@ export function parse(raw: string): Intent {
   // Lineup: "set my lineup", "optimize lineup", "lineup week 12"
   m = low.match(/^(?:(set|fix|update|submit)\s+(?:my\s+)?lineup(?:\s+for me)?|(?:optimi[sz]e|check)\s+(?:my\s+)?lineup|(?:my\s+)?(?:best|optimal|ideal)?\s*lineup)(?:\s+(?:for\s+)?(?:week|wk)\s*(\d{1,2}))?$/);
   if (m) return { kind: "lineup", week: m[2] ? Number(m[2]) : null, apply: !!m[1] };
+  if (/^(?:can you |could you |please |pls )?(?:put|set|get|lock|make)\s+(?:in\s+)?(?:my|the)\s+(?:best|optimal|ideal|strongest)\s+lineup(?:\s+in)?(?:\s+for me)?$/.test(low))
+    return { kind: "lineup", week: null, apply: true };
+  if (/\b(?:starters|starting lineup)\b/.test(low) && /\b(?:changes?|moves?|swaps?|right|ok|okay|good|optimal|fix)\b/.test(low))
+    return { kind: "lineup", week: Number(low.match(/\bweek\s*(\d{1,2})/)?.[1]) || null, apply: false };
   // "is my lineup set right", "how's my lineup look", "is my lineup optimal"
   if (/\blineup\b/.test(low) && /\b(?:right|ok|okay|good|optimal|best|look|looking|check|correct|set|any (?:changes|moves))\b/.test(low) && !/\b(?:set|fix) (?:my |the )?lineup\b/.test(low))
     return { kind: "lineup", week: Number(low.match(/\bweek\s*(\d{1,2})/)?.[1]) || null, apply: false };
@@ -168,7 +182,7 @@ export function parse(raw: string): Intent {
   m = tAdd.match(/^(?:pick ?up|add|claim|grab|get)\s+(.+?)(?:\s*,?\s+(?:and\s+)?(?:drop|for|cut|release)\s+(.+))?[.!]?$/i);
   if (m && !/^get\s+(trade|me)/i.test(t)) return { kind: "add_drop", add: splitNames(m[1]), drop: splitNames(m[2]), ...(bid != null ? { bid } : {}) };
 
-  if (/\bdeadline\b/.test(low)) return { kind: "league" };
+  if (/\bdeadline\b/.test(low) || /\bcan i still (?:make |do |send )?trades?\b|\bis (?:it )?too late to trade\b|\bis trading (?:still )?open\b/.test(low)) return { kind: "league" };
 
   // Trade ideas: "trades", "trade ideas with Mike", "find me a WR trade", "who can I trade for a WR"
   if (/\btrades?\b/.test(low) || /\btrade (ideas|targets|partners)\b/.test(low)) {
@@ -186,6 +200,8 @@ export function parse(raw: string): Intent {
   m = low.match(/^(?:matchups?|scores?|scoreboard)(?:\s+(?:week|wk)\s*(\d{1,2}))?$/);
   if (m) return { kind: "matchups", week: m[1] ? Number(m[1]) : null, mine: /^(matchup|score)$/.test(low) };
   if (/^(how am i doing|my matchup|my score)$/.test(low)) return { kind: "matchups", week: null, mine: true };
+  if (/\bscore of my (?:game|matchup)\b|\bmy (?:game|matchup)'?s? score\b|\bhow'?s my (?:game|matchup)(?: going)?\b/.test(low)) return { kind: "matchups", week: null, mine: true };
+  if (/\bmy record\b|\bwhat place am i\b|\bwhere do i (?:rank|stand)\b/.test(low)) return { kind: "standings" };
 
   if (/^(?:waivers?|wire|free agents?|fa|available|pickups?|adds?)\b/.test(low) || /\bwho should i (?:pick ?up|add|grab)\b/.test(low))
     return { kind: "available", position: findPosition(low) };
@@ -195,7 +211,7 @@ export function parse(raw: string): Intent {
   if (m) return { kind: "roster", team: m[1].trim() };
 
   m = t.match(/^(?:player|lookup|look up|who has|who owns|where is|info on)\s+(.+?)\??$/i);
-  if (m) return { kind: "player", name: m[1].trim() };
+  if (m && !/\s(?:or|vs\.?|versus)\s|\bbetter\b/i.test(m[1])) return { kind: "player", name: m[1].trim() };
 
   return { kind: "unknown", text: t };
 }

@@ -31,3 +31,19 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      # Yahoo (docs/yahoo.md). Moves are a dry run until YAHOO_LIVE_MOVES is "on".
+      - key: YAHOO_CLIENT_ID
+        sync: false
+      - key: YAHOO_CLIENT_SECRET
+        sync: false
+      - key: YAHOO_REFRESH_TOKEN
+        sync: false
+      - key: YAHOO_LIVE_MOVES
+        value: "off"
+      # ESPN (docs/espn.md), read-only
+      - key: ESPN_LEAGUE_ID
+        sync: false
+      - key: ESPN_S2
+        sync: false
+      - key: ESPN_SWID
+        sync: false

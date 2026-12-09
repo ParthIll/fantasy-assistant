@@ -234,7 +234,7 @@ export function apiRoutes(d: ApiDeps) {
     "GET /api/players/search": async (q) => {
       const st = await s();
       const found = await st.provider.findPlayers(q.get("q") ?? "", 8);
-      return { players: found.map((p) => ({ ...playerJson(st, p), ownedBy: p.ownedBy?.teamName ?? null })) };
+      return { players: found.map((p) => ({ ...playerJson(st, p), ownedBy: p.ownedBy?.teamName ?? null, mine: !!p.ownedBy && p.ownedBy.teamId === st.myTeam?.id })) };
     },
 
     "POST /api/confirm": async (_q, b) => {

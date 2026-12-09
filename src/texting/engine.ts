@@ -341,6 +341,10 @@ export class Engine {
   // ---------- everyday wording without AI ----------
 
   private async answerLoosely(text: string): Promise<string> {
+    // Two players named side by side ("Hall or Dike?", "deciding between X and Y")
+    // is almost always a start/sit question, whatever the wording around them.
+    const pair = await this.namedPair(text);
+    if (pair) return this.startSit(pair);
     const loose = parseLoose(text);
     if (loose?.kind === "start_sit") return this.startSit(loose.names);
     if (loose?.kind === "injuries") return this.injuries();
@@ -368,6 +372,32 @@ export class Engine {
       "\"should I trade X for Y\", \"pick up X drop Y\", or a player's name.",
       ...(this.aiEnabled ? [] : ["Add a free Groq or Gemini key to chat about anything."]),
     ].join("\n");
+  }
+
+  /** Finds two real players compared in a message, or null. Each name has to appear in the text. */
+  private async namedPair(text: string): Promise<string[] | null> {
+    const t = text.replace(/[?!.]+$/, "").trim();
+    const m =
+      t.match(/\bbetween\s+(.+?)\s+(?:and|&)\s+(.+)$/i) ??
+      t.match(/^(.+?)\s+(?:is\s+)?(?:a\s+)?better\s+(?:start|play|option|pick|choice|flex)\s+than\s+(.+)$/i) ??
+      t.match(/^(.+?)\s+(?:or|vs\.?|versus|over)\s+(.+)$/i);
+    if (!m) return null;
+    const EXTRA = new Set("has have better rather would you play start sit flex need help deciding decide choose pick between than option choice or vs versus over lineup spot slot next one".split(" "));
+    const words = (x: string) => nameGuess(x).split(" ").filter((w) => w && !EXTRA.has(w));
+    const s = await this.deps.league();
+    const find = async (ws: string[], fromEnd: boolean): Promise<string | null> => {
+      for (let n = Math.min(3, ws.length); n >= 1; n--) {
+        const q = (fromEnd ? ws.slice(-n) : ws.slice(0, n)).join(" ");
+        if (q.length < 3) continue;
+        const [hit] = await s.provider.findPlayers(q, 1);
+        const lastName = hit?.name.replace(/\s+(jr\.?|sr\.?|ii|iii|iv|v)$/i, "").split(" ").at(-1)?.toLowerCase();
+        if (hit && lastName && t.toLowerCase().includes(lastName)) return hit.name;
+      }
+      return null;
+    };
+    const a = await find(words(m[1]), true);
+    const b = a ? await find(words(m[2]), false) : null;
+    return a && b && a !== b ? [a, b] : null;
   }
 
   /** Moves staged or confirmed in this app, plus your processed Sleeper moves. */

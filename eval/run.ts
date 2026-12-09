@@ -11,6 +11,7 @@ import { Engine } from "../src/texting/engine.js";
 import { buildWorld } from "../test/world.js";
 import { CASES, type Case, type Category } from "./cases.js";
 import { HELDOUT } from "./heldout.js";
+import { FRESH } from "./fresh.js";
 
 export interface Result {
   id: string;
@@ -85,9 +86,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   };
   const main = await runAll({ ai, only });
   const held = await runAll({ ai, only, cases: HELDOUT });
+  const fresh = await runAll({ ai, only, cases: FRESH });
   print(main);
   print(held);
+  print(fresh);
   const who = ai ? "AI chat" : "Built-in rules";
   console.log(`\n${who}, main set (${main.length} questions):\n${summarize(main)}`);
-  if (held.length) console.log(`\n${who}, held-out set (${held.length} new wordings, never tuned on):\n${summarize(held)}`);
+  if (held.length) console.log(`\n${who}, first held-out set (${held.length} wordings, later used to fix misses):\n${summarize(held)}`);
+  if (fresh.length) console.log(`\n${who}, fresh held-out set (${fresh.length} wordings, never tuned on):\n${summarize(fresh)}`);
 }
